@@ -1,0 +1,1705 @@
+// Township Textures - texture pack loader for A Township Tale (PC VR, MelonLoader, Mono build)
+//
+//   Put packs in   <game>\UserData\TexturePacks\<Pack Name>\   as .png or .jpg files named after the game's
+//   texture, e.g.  Wood_Planks_Albedo.png  replaces the texture called "Wood_Planks_Albedo". Subfolders are fine.
+//   Several packs: all load, in alphabetical order, later ones win. Or list them in ActivePacks.
+//
+//   Home  reload packs (ReloadKey setting) (edit a PNG, press it, see it in game)
+//   F6  dump: writes every loaded texture name to _Dump\texture_names.txt, and saves PNGs of the
+//       textures on things within DumpRadius metres of you into _Dump\, ready to edit.
+//
+//   Client-only: changes what you see, nothing on the server.
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using MelonLoader;
+using UnityEngine;
+using UnityEngine.Experimental.Rendering;
+
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.4.0", "Griffin")]
+[assembly: MelonGame("Alta", "A Township Tale")]
+
+namespace TownshipTextures
+{
+    public class Main : MelonMod
+    {
+        static MelonPreferences_Category Prefs;
+        static MelonPreferences_Entry<string> ActivePacks;
+        static MelonPreferences_Entry<bool> Enabled, Compress, Hotkeys;
+        static MelonPreferences_Entry<float> ScanInterval, DumpRadius, AutoDumpRadius;
+        static MelonPreferences_Entry<bool> AutoDump, FullDump;
+        static MelonPreferences_Entry<int> McTiles;
+        static MelonPreferences_Entry<bool> WatchPacks;
+        static MelonPreferences_Entry<string> ReloadKeyPref, DumpKeyPref, DiagKeyPref, PackKeyPref, MenuKeyPref;
+        
+
+        string root, dumpDir;
+        bool active, hotkeysBroken, busyDump;
+
+        // texture name (normalised) -> file path, from the packs
+        readonly Dictionary<string, string> index = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // loaded replacements, keyed by name + linear flag
+        readonly Dictionary<string, Texture2D> loaded = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<int> seenMaterials = new HashSet<int>();
+        readonly HashSet<int> ourTextures = new HashSet<int>();
+
+        struct Swap { public Material mat; public int prop; public Texture orig; }
+        struct TerrainSwap { public TerrainLayer layer; public int slot; public Texture2D orig; }
+        readonly List<Swap> swaps = new List<Swap>();
+        readonly List<TerrainSwap> terrainSwaps = new List<TerrainSwap>();
+
+        int generation;
+        readonly HashSet<string> dumpedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        float nextNamesWrite;   // bumps on reload so an old scan stops
+
+        // ---- used by Mod Menu ----
+        public bool IsEnabled { get { return Enabled != null && Enabled.Value; } }
+        public void SetEnabled(bool on)
+        {
+            if (!active || on == IsEnabled) return;
+            Enabled.Value = on; MelonPreferences.Save();
+            if (on) Reload(); else { generation++; RestoreAll(); LoggerInstance.Msg("Township Textures: off - original textures back"); }
+        }
+        public void ReloadPacks() { if (active) Reload(); }
+
+        public override void OnInitializeMelon()
+        {
+            Prefs = MelonPreferences.CreateCategory("TownshipTextures", "Township Textures");
+            Enabled      = Prefs.CreateEntry("Enabled", true);
+            ActivePacks  = Prefs.CreateEntry("ActivePacks", "", description: "Comma-separated pack folder names, in load order (later wins). Empty = all packs, alphabetical");
+            Compress     = Prefs.CreateEntry("Compress", true, description: "Compress replacement textures to save video memory (recommended)");
+            ScanInterval = Prefs.CreateEntry("ScanSeconds", 6f, description: "How often to look for newly loaded materials");
+            DumpRadius   = Prefs.CreateEntry("DumpRadius", 12f, description: "F6 saves textures of things within this many metres of you");
+            AutoDump     = Prefs.CreateEntry("AutoDump", true, description: "Save the original textures of things around you into _Dump automatically while you play. Turn off once you have what you need");
+            FullDump     = Prefs.CreateEntry("FullDumpOnStart", false, description: "One-time export of every game texture into _Dump at the main menu. Turns itself off when done");
+            WatchPacks   = Prefs.CreateEntry("WatchFolder", true, description: "Load packs added to (or edited in) TexturePacks while the game runs, no restart needed");
+            McTiles      = Prefs.CreateEntry("MinecraftTiles", 8, description: "Minecraft packs: how many times a block texture repeats across an ATT texture (bigger = smaller blocks)");
+            AutoDumpRadius = Prefs.CreateEntry("AutoDumpRadius", 25f, description: "Auto-save textures of things within this many metres");
+            Hotkeys      = Prefs.CreateEntry("Hotkeys", true, description: "Reload and dump keys on/off");
+            ReloadKeyPref = Prefs.CreateEntry("ReloadKey", "", description: "Key that reloads packs (empty = none; use the Mod Menu button). Key name: Insert, PageUp, F4, Numpad0 ...");
+            if (string.Equals(ReloadKeyPref.Value.Trim(), "Insert", StringComparison.OrdinalIgnoreCase) || string.Equals(ReloadKeyPref.Value.Trim(), "Home", StringComparison.OrdinalIgnoreCase)) { ReloadKeyPref.Value = ""; MelonPreferences.Save(); }   // Home now opens Mod Menu
+            DumpKeyPref   = Prefs.CreateEntry("DumpKey", "F6", description: "Key that saves textures near you");
+            PackKeyPref   = Prefs.CreateEntry("PackKey", "PageUp", description: "Key that switches texture pack: All -> each pack -> None");
+            MenuKeyPref   = Prefs.CreateEntry("MenuKey", "Home", description: "Key that opens the texture pack menu (on your monitor)");
+            DiagKeyPref   = Prefs.CreateEntry("DiagnoseKey", "End", description: "Writes what's under your feet / in front of you / near you to _Dump\\diagnose.txt");
+
+            active = !Application.isBatchMode;
+            if (!active) { LoggerInstance.Msg("Township Textures: server detected, doing nothing (client-only mod)."); return; }
+
+            root = Path.Combine(Path.Combine(Directory.GetCurrentDirectory(), "UserData"), "TexturePacks");
+            dumpDir = Path.Combine(root, "_Dump");
+            Directory.CreateDirectory(root);
+            WriteReadme();
+            BuildIndex();
+            MelonCoroutines.Start(ScanLoop());
+            MelonCoroutines.Start(WatchFolder());
+            MelonCoroutines.Start(AutoDumpLoop());
+            if (FullDump.Value) MelonCoroutines.Start(FullDumpRun());
+        }
+
+        public override void OnUpdate()
+        {
+            if (!active || !Hotkeys.Value || hotkeysBroken) return;
+            try
+            {
+                if (Keys.Down(ReloadKeyPref.Value)) Reload();
+                if (Keys.Down(DumpKeyPref.Value) && !busyDump) MelonCoroutines.Start(Dump(false));
+                if (Keys.Down(DiagKeyPref.Value)) Diagnose();
+                if (Keys.Down(PackKeyPref.Value)) NextPack();
+                MenuUpdate();
+            }
+            catch (Exception e)
+            {
+                hotkeysBroken = true;
+                LoggerInstance.Warning("Township Textures: hotkeys unavailable (" + e.GetBaseException().Message + ")");
+            }
+        }
+
+        // ---------------- packs ----------------
+        static string Norm(string name)
+        {
+            var sb = new StringBuilder(name.Length);
+            foreach (char c in name.Trim()) sb.Append(Array.IndexOf(Path.GetInvalidFileNameChars(), c) >= 0 ? '_' : c);
+            return sb.ToString();
+        }
+
+        void BuildIndex()
+        {
+            index.Clear();
+            barSpecs.Clear();
+            var packs = new List<string>();
+            if (!string.IsNullOrEmpty(ActivePacks.Value.Trim()))
+            {
+                foreach (var p in ActivePacks.Value.Split(','))
+                {
+                    string dir = Path.Combine(root, p.Trim());
+                    if (Directory.Exists(dir) || (File.Exists(dir) && dir.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))) packs.Add(dir);
+                    else LoggerInstance.Warning("Township Textures: pack not found: " + p.Trim());
+                }
+            }
+            else
+            {
+                foreach (var dir in Directory.GetDirectories(root))
+                    if (!Path.GetFileName(dir).StartsWith("_")) packs.Add(dir);
+                foreach (var zip in Directory.GetFiles(root, "*.zip"))
+                    if (!Path.GetFileName(zip).StartsWith("_")) packs.Add(zip);   // Minecraft resource packs
+                // a pack can hold priority.txt with a number: higher loads later and wins. Ties: alphabetical.
+                packs.Sort((a, b) =>
+                {
+                    int c = PackPriority(a).CompareTo(PackPriority(b));
+                    return c != 0 ? c : StringComparer.OrdinalIgnoreCase.Compare(a, b);
+                });
+            }
+
+            foreach (var pack in packs)
+            {
+                int mc = IndexMinecraft(pack);
+                if (mc >= 0) { LoggerInstance.Msg("Township Textures: Minecraft pack '" + Path.GetFileName(pack) + "' - " + mc + " ATT textures mapped"); continue; }
+                if (!Directory.Exists(pack)) continue;
+                int n = 0, simple = 0;
+                var images = new List<string>();
+                foreach (var f in Directory.GetFiles(pack, "*.*", SearchOption.AllDirectories))
+                {
+                    string ext = Path.GetExtension(f).ToLowerInvariant();
+                    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg") images.Add(f);
+                }
+                ReadBarFiles(pack);
+                foreach (var f in images) simple += AddSimple(f);                  // simple / Minecraft names first...
+                foreach (var f in images)                                          // ...then exact ATT names win
+                {
+                    string key = Norm(Path.GetFileNameWithoutExtension(f));
+                    bool isSimple = false;
+                    foreach (var row in SimpleNames) if (string.Equals(row[0], Path.GetFileNameWithoutExtension(f).Trim().Replace(' ', '_'), StringComparison.OrdinalIgnoreCase)) isSimple = true;
+                    if (isSimple) continue;
+                    index[key] = f;
+                    n++;
+                }
+                LoggerInstance.Msg("Township Textures: pack '" + Path.GetFileName(pack) + "' - " + n + " textures" + (simple > 0 ? ", simple names cover " + simple + " more" : ""));
+            }
+            LoggerInstance.Msg("Township Textures: " + index.Count + " replacement textures ready" + (Enabled.Value ? "" : " (disabled)"));
+        }
+
+        // ---------------- Minecraft resource packs ----------------
+        // ATT texture name, tint (hex, "" = none), Minecraft block texture names to try (new names first, then pre-1.13 names)
+        static readonly string[][] McMap =
+        {
+            new[] { "Dirt_01_diffuse", "", "dirt" },
+            new[] { "hard_dirt_01_diffuse", "", "coarse_dirt", "dirt" },
+            new[] { "hard_dirt_03_diffuse", "", "coarse_dirt", "dirt" },
+            new[] { "dark_dirt_01_diffuse", "", "podzol_top", "dirt_podzol_top", "dirt" },
+            new[] { "rocky_dirt_02_diffuse", "", "gravel", "coarse_dirt" },
+            new[] { "Rock_face_03_diffuse", "", "stone" },
+            new[] { "rock_face_01_diffuse_02", "", "stone" },
+            new[] { "rock_crag_03_diffuse", "", "andesite", "stone_andesite", "stone" },
+            new[] { "rock_crag_04_diffuse", "", "andesite", "stone_andesite", "stone" },
+            new[] { "boulder_cliff_fill_04_diffuse", "", "stone" },
+            new[] { "boulder_cliff_fill_05_diffuse", "", "stone" },
+            new[] { "boulder_cliff_fill_06_diffuse_v2", "", "stone" },
+            new[] { "largeBoulder_03_diffuse", "", "cobblestone" },
+            new[] { "Boulder_06_diffuse", "", "cobblestone" },
+            new[] { "Boulder_07_diffuse", "", "mossy_cobblestone", "cobblestone_mossy", "cobblestone" },
+            new[] { "caveRock_d", "", "deepslate", "stone" },
+            new[] { "stones_d", "", "cobblestone" },
+            new[] { "Slate_02_diffuse", "", "deepslate", "stone" },
+            new[] { "mushroom_biome_boulder_01_diffuse", "", "tuff", "stone" },
+            new[] { "Snow_Texture_03_d", "", "snow" },
+            new[] { "woodenPlanks_diffuse", "", "oak_planks", "planks_oak" },
+            new[] { "planks_diffuse_PlatformTexture_tex", "", "oak_planks", "planks_oak" },
+            new[] { "Structural_Timber", "", "stripped_oak_log", "oak_log", "log_oak" },
+            new[] { "Oiled timber", "", "dark_oak_planks", "planks_big_oak" },
+            new[] { "Roof_02_diffuse", "", "red_terracotta", "hardened_clay_stained_red", "bricks", "brick" },
+            new[] { "BrickPanels_diffuse", "", "bricks", "brick" },
+            new[] { "Brick_diffuse_PlatformTexture_tex", "", "bricks", "brick" },
+            new[] { "stone_wall_01_diffuse", "", "stone_bricks", "stonebrick" },
+            new[] { "stone_wallPiece_01_diffuse", "", "stone_bricks", "stonebrick" },
+            new[] { "MetalPanels_diffuse", "", "iron_block" },
+            new[] { "MetalPanels_diffuse_light", "", "iron_block" },
+            new[] { "ATT_IronPanels_Albedo", "", "iron_block" },
+            new[] { "Hay", "", "hay_block_side" },
+            new[] { "flint_stone_coal_d", "", "coal_ore" },
+            // overworld ground (MegaSplat texture arrays) - layers identified from the exported pictures
+            new[] { "ATT_TerrainLayers__0", "", "stone" },
+            new[] { "ATT_TerrainLayers__1", "", "dirt" },
+            new[] { "ATT_TerrainLayers__2", "", "coarse_dirt", "gravel", "dirt" },
+            new[] { "ATT_TerrainLayers__3", "", "dirt" },
+            new[] { "ATT_TerrainLayers__4", "79C05A", "grass_block_top", "grass_top" },
+            new[] { "ATT_TerrainLayers__5", "", "dirt" },
+            new[] { "ATT_TerrainLayers__6", "", "coarse_dirt", "dirt" },
+            new[] { "ATT_TerrainLayers__7", "", "stone" },
+            new[] { "ATT_TerrainLayers__8", "", "coarse_dirt", "gravel", "dirt" },
+            new[] { "ATT_TerrainLayers__9", "", "dirt" },
+            new[] { "ATT_TerrainLayers__10", "", "stone" },
+            new[] { "ATT_TerrainLayers__11", "", "cobblestone" },
+            new[] { "ATT_TerrainLayers__12", "", "podzol_top", "dirt_podzol_top", "dirt" },
+            new[] { "ATT_TerrainLayers__13", "", "stone" },
+            new[] { "ATT_TerrainLayers__14", "", "stone" },
+            new[] { "ATT_TerrainLayers__15", "79C05A", "grass_block_top", "grass_top" },
+            new[] { "ATT_TerrainLayers__16", "", "coarse_dirt", "gravel", "dirt" },
+            new[] { "ATT_TerrainLayers__17", "", "dirt" },
+            new[] { "ATT_TerrainLayers__18", "", "dirt" },
+            new[] { "ATT_TerrainLayers__19", "", "gravel" },
+            new[] { "ATT_TerrainLayers__20", "", "stone" },
+            new[] { "TOW_MeshTerrain_diff_tarray__0", "", "stone" },
+            new[] { "TOW_MeshTerrain_diff_tarray__1", "", "dirt" },
+            new[] { "TOW_MeshTerrain_diff_tarray__2", "", "coarse_dirt", "gravel", "dirt" },
+            new[] { "TOW_MeshTerrain_diff_tarray__3", "", "dirt" },
+            new[] { "TOW_MeshTerrain_diff_tarray__4", "79C05A", "grass_block_top", "grass_top" },
+            new[] { "TOW_MeshTerrain_diff_tarray__5", "", "dirt" },
+            new[] { "TOW_MeshTerrain_diff_tarray__6", "", "coarse_dirt", "dirt" },
+            new[] { "TOW_MeshTerrain_diff_tarray__7", "", "stone" },
+            new[] { "TOW_MeshTerrain_diff_tarray__8", "", "coarse_dirt", "gravel", "dirt" },
+            new[] { "TOW_MeshTerrain_diff_tarray__9", "", "dirt" },
+            new[] { "TOW_MeshTerrain_diff_tarray__10", "", "stone" },
+            new[] { "TOW_MeshTerrain_diff_tarray__11", "", "cobblestone" },
+            new[] { "TOW_MeshTerrain_diff_tarray__12", "", "podzol_top", "dirt_podzol_top", "dirt" },
+            new[] { "TOW_MeshTerrain_diff_tarray__13", "", "stone" },
+            new[] { "TOW_MeshTerrain_diff_tarray__14", "", "stone" },
+            new[] { "TOW_MeshTerrain_diff_tarray__15", "79C05A", "grass_block_top", "grass_top" },
+            new[] { "TOW_MeshTerrain_diff_tarray__16", "", "coarse_dirt", "gravel", "dirt" },
+            new[] { "TOW_MeshTerrain_diff_tarray__17", "", "dirt" },
+            new[] { "TOW_MeshTerrain_diff_tarray__18", "", "dirt" },
+            new[] { "TOW_MeshTerrain_diff_tarray__19", "", "gravel" },
+            new[] { "TOW_MeshTerrain_diff_tarray__20", "", "stone" },
+            new[] { "TOW_Overworld_diff_tarray__0", "", "stone" },
+            new[] { "TOW_Overworld_diff_tarray__1", "", "dirt" },
+            new[] { "TOW_Overworld_diff_tarray__2", "79C05A", "grass_block_top", "grass_top" },
+            new[] { "TOW_Overworld_diff_tarray__3", "", "coarse_dirt", "gravel", "dirt" },
+            new[] { "TOW_Overworld_diff_tarray__4", "", "coarse_dirt", "gravel", "dirt" },
+            new[] { "TOW_Overworld_diff_tarray__5", "", "dirt" },
+            new[] { "TOW_Overworld_diff_tarray__6", "", "stone" },
+            new[] { "TOW_Overworld_diff_tarray__7", "", "coarse_dirt", "dirt" },
+            new[] { "TOW_Overworld_diff_tarray__8", "", "dirt" },
+            new[] { "TOW_Overworld_diff_tarray__9", "", "dirt" },
+            new[] { "TOW_Overworld_diff_tarray__10", "", "stone" },
+            new[] { "TOW_Overworld_diff_tarray__11", "", "stone" },
+            new[] { "TOW_Overworld_diff_tarray__12", "79C05A", "grass_block_top", "grass_top" },
+            new[] { "TOW_Overworld_diff_tarray__13", "", "cobblestone" },
+            new[] { "TOW_Overworld_diff_tarray__14", "", "dirt" },
+            new[] { "TOW_Overworld_diff_tarray__15", "", "podzol_top", "dirt_podzol_top", "dirt" },
+            new[] { "TOW_Overworld_diff_tarray__16", "", "stone" },
+            new[] { "TOW_Overworld_diff_tarray__17", "", "stone" },
+            new[] { "TOW_Overworld_diff_tarray__18", "", "stone" },
+            new[] { "TOW_Overworld_diff_tarray__19", "79C05A", "grass_block_top", "grass_top" },
+            new[] { "TOW_Overworld_diff_tarray__20", "", "coarse_dirt", "gravel", "dirt" },
+            new[] { "TOW_Overworld_diff_tarray__21", "", "dirt" },
+            new[] { "TOW_Overworld_diff_tarray__22", "", "dirt" },
+            new[] { "TOW_Overworld_diff_tarray__23", "", "gravel" },
+            new[] { "TOW_Overworld_diff_tarray__24", "", "snow" },
+            // tree trunks (bark + cut rings on one sheet; the log texture tiles over it)
+            new[] { "woodcutting_d", "", "oak_log", "log_oak" },
+            new[] { "woodcutting_birch_wood_d", "", "birch_log", "log_birch" },
+            new[] { "woodcutting_redwood_d", "", "spruce_log", "log_spruce" },
+            new[] { "woodcutting_ash_wood_d", "", "dark_oak_log", "log_big_oak" },
+            new[] { "woodcutting_walnut_wood_d", "", "jungle_log", "log_jungle" },
+            new[] { "foliage_treeBark_roots", "", "oak_log", "log_oak" },
+            // more colour textures
+            new[] { "thatch_d", "", "hay_block_side" },
+            new[] { "fence_diffuse", "", "oak_planks", "planks_oak" },
+            new[] { "ATT_Wood", "", "oak_planks", "planks_oak" },
+            new[] { "BucketWood", "", "oak_planks", "planks_oak" },
+            new[] { "WoodlandBucketWood", "", "spruce_planks", "planks_spruce" },
+            new[] { "ATT_Iron", "", "iron_block" },
+            new[] { "Iron_Strapping", "", "iron_block" },
+            new[] { "BucketIron", "", "iron_block" },
+            new[] { "cloth_canvas_d", "", "white_wool", "wool_colored_white" },
+            new[] { "Woven sailcloth", "", "white_wool", "wool_colored_white" },
+            new[] { "Leather_4w", "", "brown_wool", "wool_colored_brown" },
+            new[] { "ATT_Leather_Albedo", "", "brown_wool", "wool_colored_brown" },
+            new[] { "ore_diffuse", "", "iron_ore" },
+            new[] { "coalBed_diffuse", "", "coal_ore" },
+            new[] { "CoalBed_MainTex", "", "coal_ore" },
+            new[] { "Gravestone_Diffuse", "", "mossy_stone_bricks", "stonebrick_mossy", "stone_bricks", "stonebrick" },
+            new[] { "ruins_02_diffuse", "", "chiseled_stone_bricks", "stonebrick_carved", "stone_bricks" },
+            new[] { "Ruins_diffuse_02", "", "chiseled_stone_bricks", "stonebrick_carved", "stone_bricks" },
+            new[] { "ruins_02_diffuse_PlatformTexture_tex", "", "stone_bricks", "stonebrick" },
+            // grey textures ATT tints itself: use a grey version of the block so the game's colours still work
+            new[] { "planks_greypack", "GRAY", "oak_planks", "planks_oak" },
+            new[] { "foliage_treeBark_greypack", "GRAY", "oak_log", "log_oak" },
+            new[] { "leather_greypack", "GRAY", "brown_wool", "wool_colored_brown" },
+            new[] { "leather_materials_greypack_tex", "GRAY", "brown_wool", "wool_colored_brown" },
+            new[] { "cloth_canvas_greypack", "GRAY", "white_wool", "wool_colored_white" },
+            new[] { "BrickPanels_greypack", "GRAY", "bricks", "brick" },
+            new[] { "sandstone_greypack", "GRAY", "sandstone", "sandstone_normal" },
+            new[] { "straw_weave_greypack_PlatformTexture_tex", "GRAY", "hay_block_side" },
+            new[] { "pot_greypack", "GRAY", "terracotta", "hardened_clay" },
+            new[] { "Crystal_greypack", "GRAY", "amethyst_block", "glass" },
+        };
+
+        // Simple names a pack can use instead of exact ATT names. "GRAY" rows are textures ATT colours itself.
+        static readonly string[][] SimpleNames =
+        {
+            new[] { "dirt", "Dirt_01_diffuse", "hard_dirt_01_diffuse", "hard_dirt_03_diffuse", "dark_dirt_01_diffuse", "rocky_dirt_02_diffuse" },
+            new[] { "mud", "dark_dirt_01_diffuse" },
+            new[] { "gravel", "rocky_dirt_02_diffuse" },
+            new[] { "stone", "Rock_face_03_diffuse", "rock_face_01_diffuse_02", "rock_crag_03_diffuse", "rock_crag_04_diffuse", "boulder_cliff_fill_04_diffuse", "boulder_cliff_fill_05_diffuse", "boulder_cliff_fill_06_diffuse_v2", "caveRock_d", "Slate_02_diffuse", "mushroom_biome_boulder_01_diffuse" },
+            new[] { "rock", "Rock_face_03_diffuse", "rock_face_01_diffuse_02", "rock_crag_03_diffuse", "rock_crag_04_diffuse", "boulder_cliff_fill_04_diffuse", "boulder_cliff_fill_05_diffuse", "boulder_cliff_fill_06_diffuse_v2" },
+            new[] { "cliff", "boulder_cliff_fill_04_diffuse", "boulder_cliff_fill_05_diffuse", "boulder_cliff_fill_06_diffuse_v2", "Rock_face_03_diffuse", "rock_face_01_diffuse_02" },
+            new[] { "cave", "caveRock_d", "Slate_02_diffuse" },
+            new[] { "boulder", "largeBoulder_03_diffuse", "Boulder_06_diffuse", "Boulder_07_diffuse", "stones_d" },
+            new[] { "cobblestone", "largeBoulder_03_diffuse", "Boulder_06_diffuse", "Boulder_07_diffuse", "stones_d" },
+            new[] { "snow", "Snow_Texture_03_d" },
+            new[] { "planks", "woodenPlanks_diffuse", "planks_diffuse_PlatformTexture_tex", "fence_diffuse", "ATT_Wood", "BucketWood", "WoodlandBucketWood", "Oiled timber", "GRAY:planks_greypack" },
+            new[] { "wood", "woodenPlanks_diffuse", "planks_diffuse_PlatformTexture_tex", "fence_diffuse", "ATT_Wood", "BucketWood", "WoodlandBucketWood", "Oiled timber", "GRAY:planks_greypack" },
+            new[] { "log", "woodcutting_d", "woodcutting_birch_wood_d", "woodcutting_redwood_d", "woodcutting_ash_wood_d", "woodcutting_walnut_wood_d", "foliage_treeBark_roots", "Structural_Timber", "GRAY:foliage_treeBark_greypack" },
+            new[] { "bark", "woodcutting_d", "woodcutting_birch_wood_d", "woodcutting_redwood_d", "woodcutting_ash_wood_d", "woodcutting_walnut_wood_d", "foliage_treeBark_roots", "GRAY:foliage_treeBark_greypack" },
+            new[] { "timber", "Structural_Timber", "Oiled timber" },
+            new[] { "fence", "fence_diffuse" },
+            new[] { "brick", "BrickPanels_diffuse", "Brick_diffuse_PlatformTexture_tex", "GRAY:BrickPanels_greypack" },
+            new[] { "bricks", "BrickPanels_diffuse", "Brick_diffuse_PlatformTexture_tex", "GRAY:BrickPanels_greypack" },
+            new[] { "stonebrick", "stone_wall_01_diffuse", "stone_wallPiece_01_diffuse", "ruins_02_diffuse_PlatformTexture_tex" },
+            new[] { "wall", "stone_wall_01_diffuse", "stone_wallPiece_01_diffuse" },
+            new[] { "ruins", "ruins_02_diffuse", "Ruins_diffuse_02", "ruins_02_diffuse_PlatformTexture_tex" },
+            new[] { "roof", "Roof_02_diffuse" },
+            new[] { "thatch", "thatch_d", "Hay" },
+            new[] { "hay", "Hay", "thatch_d", "GRAY:straw_weave_greypack_PlatformTexture_tex" },
+            new[] { "straw", "GRAY:straw_weave_greypack_PlatformTexture_tex", "Hay" },
+            new[] { "iron", "MetalPanels_diffuse", "MetalPanels_diffuse_light", "ATT_IronPanels_Albedo", "ATT_Iron", "Iron_Strapping", "BucketIron" },
+            new[] { "metal", "MetalPanels_diffuse", "MetalPanels_diffuse_light", "ATT_IronPanels_Albedo", "ATT_Iron", "Iron_Strapping", "BucketIron" },
+            new[] { "cloth", "cloth_canvas_d", "Woven sailcloth", "GRAY:cloth_canvas_greypack" },
+            new[] { "canvas", "cloth_canvas_d", "Woven sailcloth", "GRAY:cloth_canvas_greypack" },
+            new[] { "wool", "cloth_canvas_d", "Woven sailcloth", "GRAY:cloth_canvas_greypack" },
+            new[] { "leather", "Leather_4w", "ATT_Leather_Albedo", "GRAY:leather_greypack", "GRAY:leather_materials_greypack_tex" },
+            new[] { "sandstone", "GRAY:sandstone_greypack" },
+            new[] { "pot", "GRAY:pot_greypack" },
+            new[] { "clay", "GRAY:pot_greypack" },
+            new[] { "crystal", "GRAY:Crystal_greypack" },
+            new[] { "coal", "flint_stone_coal_d", "coalBed_diffuse", "CoalBed_MainTex" },
+            new[] { "ore", "ore_diffuse", "coalBed_diffuse", "CoalBed_MainTex" },
+            new[] { "gravestone", "Gravestone_Diffuse" },
+            // ground layers
+            new[] { "grass", "ATT_TerrainLayers__4", "ATT_TerrainLayers__6", "ATT_TerrainLayers__15", "TOW_MeshTerrain_diff_tarray__4", "TOW_MeshTerrain_diff_tarray__6", "TOW_MeshTerrain_diff_tarray__15", "TOW_Overworld_diff_tarray__2", "TOW_Overworld_diff_tarray__7", "TOW_Overworld_diff_tarray__12", "TOW_Overworld_diff_tarray__19" },
+            new[] { "ground", "ATT_TerrainLayers__1", "ATT_TerrainLayers__2", "ATT_TerrainLayers__3", "ATT_TerrainLayers__4", "ATT_TerrainLayers__5", "ATT_TerrainLayers__6", "ATT_TerrainLayers__8", "ATT_TerrainLayers__9", "ATT_TerrainLayers__12", "ATT_TerrainLayers__15", "ATT_TerrainLayers__16", "ATT_TerrainLayers__17", "ATT_TerrainLayers__18", "TOW_MeshTerrain_diff_tarray__1", "TOW_MeshTerrain_diff_tarray__2", "TOW_MeshTerrain_diff_tarray__3", "TOW_MeshTerrain_diff_tarray__4", "TOW_MeshTerrain_diff_tarray__5", "TOW_MeshTerrain_diff_tarray__6", "TOW_MeshTerrain_diff_tarray__8", "TOW_MeshTerrain_diff_tarray__9", "TOW_MeshTerrain_diff_tarray__12", "TOW_MeshTerrain_diff_tarray__15", "TOW_MeshTerrain_diff_tarray__16", "TOW_MeshTerrain_diff_tarray__17", "TOW_MeshTerrain_diff_tarray__18", "TOW_Overworld_diff_tarray__1", "TOW_Overworld_diff_tarray__2", "TOW_Overworld_diff_tarray__3", "TOW_Overworld_diff_tarray__4", "TOW_Overworld_diff_tarray__5", "TOW_Overworld_diff_tarray__7", "TOW_Overworld_diff_tarray__8", "TOW_Overworld_diff_tarray__9", "TOW_Overworld_diff_tarray__12", "TOW_Overworld_diff_tarray__14", "TOW_Overworld_diff_tarray__15", "TOW_Overworld_diff_tarray__19", "TOW_Overworld_diff_tarray__20", "TOW_Overworld_diff_tarray__21", "TOW_Overworld_diff_tarray__22" },
+            new[] { "dirt", "ATT_TerrainLayers__1", "ATT_TerrainLayers__2", "ATT_TerrainLayers__3", "ATT_TerrainLayers__5", "ATT_TerrainLayers__6", "ATT_TerrainLayers__8", "ATT_TerrainLayers__9", "ATT_TerrainLayers__12", "ATT_TerrainLayers__16", "ATT_TerrainLayers__17", "ATT_TerrainLayers__18", "TOW_MeshTerrain_diff_tarray__1", "TOW_MeshTerrain_diff_tarray__2", "TOW_MeshTerrain_diff_tarray__3", "TOW_MeshTerrain_diff_tarray__5", "TOW_MeshTerrain_diff_tarray__6", "TOW_MeshTerrain_diff_tarray__8", "TOW_MeshTerrain_diff_tarray__9", "TOW_MeshTerrain_diff_tarray__12", "TOW_MeshTerrain_diff_tarray__16", "TOW_MeshTerrain_diff_tarray__17", "TOW_MeshTerrain_diff_tarray__18", "TOW_Overworld_diff_tarray__1", "TOW_Overworld_diff_tarray__3", "TOW_Overworld_diff_tarray__4", "TOW_Overworld_diff_tarray__5", "TOW_Overworld_diff_tarray__7", "TOW_Overworld_diff_tarray__8", "TOW_Overworld_diff_tarray__9", "TOW_Overworld_diff_tarray__14", "TOW_Overworld_diff_tarray__15", "TOW_Overworld_diff_tarray__20", "TOW_Overworld_diff_tarray__21", "TOW_Overworld_diff_tarray__22" },
+            new[] { "mud", "ATT_TerrainLayers__12", "TOW_MeshTerrain_diff_tarray__12", "TOW_Overworld_diff_tarray__15" },
+            new[] { "gravel", "ATT_TerrainLayers__2", "ATT_TerrainLayers__8", "ATT_TerrainLayers__16", "ATT_TerrainLayers__19", "TOW_MeshTerrain_diff_tarray__2", "TOW_MeshTerrain_diff_tarray__8", "TOW_MeshTerrain_diff_tarray__16", "TOW_MeshTerrain_diff_tarray__19", "TOW_Overworld_diff_tarray__3", "TOW_Overworld_diff_tarray__4", "TOW_Overworld_diff_tarray__20", "TOW_Overworld_diff_tarray__23" },
+            new[] { "stone", "ATT_TerrainLayers__0", "ATT_TerrainLayers__7", "ATT_TerrainLayers__10", "ATT_TerrainLayers__13", "ATT_TerrainLayers__14", "ATT_TerrainLayers__20", "TOW_MeshTerrain_diff_tarray__0", "TOW_MeshTerrain_diff_tarray__7", "TOW_MeshTerrain_diff_tarray__10", "TOW_MeshTerrain_diff_tarray__13", "TOW_MeshTerrain_diff_tarray__14", "TOW_MeshTerrain_diff_tarray__20", "TOW_Overworld_diff_tarray__0", "TOW_Overworld_diff_tarray__6", "TOW_Overworld_diff_tarray__10", "TOW_Overworld_diff_tarray__11", "TOW_Overworld_diff_tarray__16", "TOW_Overworld_diff_tarray__17", "TOW_Overworld_diff_tarray__18" },
+            new[] { "rock", "ATT_TerrainLayers__0", "ATT_TerrainLayers__7", "ATT_TerrainLayers__10", "ATT_TerrainLayers__13", "ATT_TerrainLayers__14", "ATT_TerrainLayers__20", "TOW_MeshTerrain_diff_tarray__0", "TOW_MeshTerrain_diff_tarray__7", "TOW_MeshTerrain_diff_tarray__10", "TOW_MeshTerrain_diff_tarray__13", "TOW_MeshTerrain_diff_tarray__14", "TOW_MeshTerrain_diff_tarray__20", "TOW_Overworld_diff_tarray__0", "TOW_Overworld_diff_tarray__6", "TOW_Overworld_diff_tarray__10", "TOW_Overworld_diff_tarray__11", "TOW_Overworld_diff_tarray__16", "TOW_Overworld_diff_tarray__17", "TOW_Overworld_diff_tarray__18" },
+            new[] { "cobblestone", "ATT_TerrainLayers__11", "TOW_MeshTerrain_diff_tarray__11", "TOW_Overworld_diff_tarray__13" },
+            new[] { "snow", "TOW_Overworld_diff_tarray__24" },
+        };
+
+        // Adds index entries for one loose image whose name is a simple name or a Minecraft block name.
+        // Returns how many ATT textures it covers. Exact ATT-name files are added after these, so they win.
+        int AddSimple(string file)
+        {
+            string n = Path.GetFileNameWithoutExtension(file).Trim().ToLowerInvariant().Replace(' ', '_');
+            int count = 0;
+            foreach (var row in SimpleNames)
+            {
+                if (row[0] != n) continue;
+                for (int i = 1; i < row.Length; i++)
+                {
+                    bool gray = row[i].StartsWith("GRAY:");
+                    string att = gray ? row[i].Substring(5) : row[i];
+                    index[Norm(att)] = "mc|" + file + "|" + file + "|" + (gray ? "GRAY" : "");
+                    count++;
+                }
+            }
+            foreach (var row in McMap)                       // Minecraft block names, e.g. oak_planks.png, cobblestone.png
+                for (int i = 2; i < row.Length; i++)
+                    if (row[i] == n && !index.ContainsKey(Norm(row[0])))
+                    { index[Norm(row[0])] = "mc|" + file + "|" + file + "|" + row[1]; count++; break; }
+            return count;
+        }
+
+        // Returns -1 if this isn't a Minecraft pack, otherwise how many ATT textures it maps.
+        int IndexMinecraft(string pack)
+        {
+            var blocks = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);   // "stone" -> entry/path
+            try
+            {
+                if (File.Exists(pack) && pack.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    using (var fs = File.OpenRead(pack))
+                    using (var zip = new ZipArchive(fs, ZipArchiveMode.Read))
+                        foreach (var e in zip.Entries)
+                            AddBlock(blocks, e.FullName.Replace('\\', '/'), e.FullName);
+                }
+                else if (Directory.Exists(pack))
+                {
+                    bool isMc = false;
+                    foreach (var d in Directory.GetDirectories(pack, "textures", SearchOption.AllDirectories))
+                        if (d.Replace('\\', '/').ToLowerInvariant().Contains("assets/minecraft/textures")) { isMc = true; break; }
+                    if (!isMc) return -1;
+                    foreach (var f in Directory.GetFiles(pack, "*.png", SearchOption.AllDirectories))
+                        AddBlock(blocks, f.Replace('\\', '/'), f);
+                }
+                else return -1;
+            }
+            catch (Exception e) { LoggerInstance.Warning("Township Textures: couldn't read " + pack + " - " + e.GetBaseException().Message); return -1; }
+
+            if (blocks.Count == 0) return File.Exists(pack) ? 0 : -1;
+            int n = 0;
+            foreach (var row in McMap)
+                for (int i = 2; i < row.Length; i++)
+                {
+                    string where;
+                    if (!blocks.TryGetValue(row[i], out where)) continue;
+                    index[Norm(row[0])] = "mc|" + pack + "|" + where + "|" + row[1];
+                    n++;
+                    break;
+                }
+            return n;
+        }
+
+        static void AddBlock(Dictionary<string, string> blocks, string norm, string where)
+        {
+            string l = norm.ToLowerInvariant();
+            int i = l.IndexOf("assets/minecraft/textures/block/", StringComparison.Ordinal);
+            if (i < 0) i = l.IndexOf("assets/minecraft/textures/blocks/", StringComparison.Ordinal);
+            if (i < 0 || !l.EndsWith(".png")) return;
+            string name = Path.GetFileNameWithoutExtension(norm);
+            blocks[name] = where;
+        }
+
+        Texture2D LoadMinecraft(string spec, Texture original, bool linear)
+        {
+            try
+            {
+                string[] parts = spec.Split('|');   // mc | pack | entry | tint
+                string pack = parts[1], entry = parts[2], tintHex = parts.Length > 3 ? parts[3] : "";
+                byte[] bytes;
+                if (File.Exists(pack) && pack.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    using (var fs = File.OpenRead(pack))
+                    using (var zip = new ZipArchive(fs, ZipArchiveMode.Read))
+                    using (var st = zip.GetEntry(entry).Open())
+                    using (var ms = new MemoryStream()) { st.CopyTo(ms); bytes = ms.ToArray(); }
+                }
+                else bytes = File.ReadAllBytes(entry);
+
+                var src = new Texture2D(2, 2, TextureFormat.RGBA32, false, false);
+                if (!ImageConversion.LoadImage(src, bytes, false)) { UnityEngine.Object.Destroy(src); return null; }
+                int w = src.width;
+                int h = Mathf.Min(src.height, w);                     // animated blocks are tall strips: use the first frame
+                Color[] px = src.GetPixels(0, src.height - h, w, h);
+                UnityEngine.Object.Destroy(src);
+
+                Color tint;
+                if (tintHex == "GRAY")
+                {
+                    // ATT's ramp shaders colour these themselves: hand over brightness only, centred like the original greypacks
+                    float sum = 0f;
+                    for (int i = 0; i < px.Length; i++) sum += px[i].grayscale;
+                    float mean = Mathf.Max(0.05f, sum / Mathf.Max(1, px.Length));
+                    for (int i = 0; i < px.Length; i++) { float g = Mathf.Clamp01(0.55f + (px[i].grayscale - mean) * 1.2f); px[i] = new Color(g, g, g, px[i].a); }
+                }
+                else if (!string.IsNullOrEmpty(tintHex) && ColorUtility.TryParseHtmlString("#" + tintHex, out tint))
+                    for (int i = 0; i < px.Length; i++) { var c = px[i]; px[i] = new Color(c.r * tint.r, c.g * tint.g, c.b * tint.b, c.a); }
+                for (int i = 0; i < px.Length; i++) px[i].a = 1f;   // ATT surfaces are solid
+
+                // 16px Minecraft blocks repeat MinecraftTiles times; bigger hand-made images repeat less (512px+ = once)
+                int tiles = Mathf.Clamp(Mathf.RoundToInt(McTiles.Value * 16f / Mathf.Max(16, w)), 1, 64);
+                while (w * tiles > 2048 && tiles > 1) tiles--;
+                var tex = new Texture2D(w * tiles, h * tiles, TextureFormat.RGBA32, true, linear);
+                for (int ty = 0; ty < tiles; ty++)
+                    for (int tx = 0; tx < tiles; tx++)
+                        tex.SetPixels(tx * w, ty * h, w, h, px);
+                tex.name = original.name + " (minecraft)";
+                tex.filterMode = w <= 64 ? FilterMode.Point : FilterMode.Trilinear;   // crisp pixels for pixel art
+                tex.wrapMode = TextureWrapMode.Repeat;
+                tex.anisoLevel = 1;
+                tex.Apply(true, true);
+                return tex;
+            }
+            catch (Exception e) { LoggerInstance.Warning("Township Textures: Minecraft texture failed (" + spec + ") - " + e.GetBaseException().Message); return null; }
+        }
+
+        static int PackPriority(string packDir)
+        {
+            try
+            {
+                bool isZip = File.Exists(packDir) && packDir.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+                if (isZip)
+                {
+                    // Minecraft zips: priority 20 (beat normal packs) unless "<zip name>.priority.txt" says otherwise
+                    string side = packDir.Substring(0, packDir.Length - 4) + ".priority.txt";
+                    int z;
+                    return File.Exists(side) && int.TryParse(File.ReadAllText(side).Trim(), out z) ? z : 20;
+                }
+                if (Directory.Exists(Path.Combine(packDir, "assets")) && !File.Exists(Path.Combine(packDir, "priority.txt"))) return 20;
+                string f = Path.Combine(packDir, "priority.txt");
+                int n;
+                if (File.Exists(f) && int.TryParse(File.ReadAllText(f).Trim(), out n)) return n;
+            }
+            catch { }
+            return 0;
+        }
+
+        Texture2D GetReplacement(string key, Texture original)
+        {
+            string path;
+            if (!index.TryGetValue(key, out path)) return null;
+            bool linear = IsLinear(original);
+            string cacheKey = key + (linear ? "|L" : "|S");
+            Texture2D tex;
+            if (loaded.TryGetValue(cacheKey, out tex)) return tex;
+            if (path.StartsWith("mc|"))
+            {
+                tex = LoadMinecraft(path, original, linear);
+                loaded[cacheKey] = tex;
+                if (tex != null) ourTextures.Add(tex.GetInstanceID());
+                return tex;
+            }
+
+            try
+            {
+                tex = new Texture2D(2, 2, TextureFormat.RGBA32, true, linear);
+                if (!ImageConversion.LoadImage(tex, File.ReadAllBytes(path), false))
+                {
+                    LoggerInstance.Warning("Township Textures: couldn't read " + path);
+                    UnityEngine.Object.Destroy(tex);
+                    loaded[cacheKey] = null;
+                    return null;
+                }
+                tex.name = original.name + " (pack)";
+                tex.wrapMode = original.wrapMode;
+                tex.filterMode = original.filterMode;
+                tex.anisoLevel = Mathf.Max(original.anisoLevel, 4);
+                if (Compress.Value && tex.width % 4 == 0 && tex.height % 4 == 0) tex.Compress(true);
+                tex.Apply(true, true);   // upload and free the CPU copy
+                ourTextures.Add(tex.GetInstanceID());
+                loaded[cacheKey] = tex;
+                return tex;
+            }
+            catch (Exception e)
+            {
+                LoggerInstance.Warning("Township Textures: failed on " + path + " - " + e.GetBaseException().Message);
+                loaded[cacheKey] = null;
+                return null;
+            }
+        }
+
+        static bool IsLinear(Texture t)
+        {
+            try { return !GraphicsFormatUtility.IsSRGBFormat(t.graphicsFormat); } catch { return false; }
+        }
+
+        // ---------------- applying ----------------
+        IEnumerator ScanLoop()
+        {
+            var props = new List<int>();
+            while (true)
+            {
+                int gen = generation;
+                if (Enabled.Value && index.Count > 0)
+                {
+                    int replaced = 0, work = 0;
+                    Material[] mats = null;
+                    try { mats = Resources.FindObjectsOfTypeAll<Material>(); } catch { }
+                    if (mats != null)
+                    {
+                        foreach (var m in mats)
+                        {
+                            if (gen != generation) break;
+                            if (m == null) continue;
+                            try
+                            {
+                                props.Clear();
+                                m.GetTexturePropertyNameIDs(props);
+                                foreach (int id in props)
+                                {
+                                    Texture t = m.GetTexture(id);
+                                    if (t == null || ourTextures.Contains(t.GetInstanceID()) || string.IsNullOrEmpty(t.name)) continue;
+                                    var arr = t as Texture2DArray;
+                                    if (arr != null)
+                                    {
+                                        DumpArray(arr);
+                                        var arep = GetArrayReplacement(arr);
+                                        if (arep != null) { swaps.Add(new Swap { mat = m, prop = id, orig = t }); m.SetTexture(id, arep); replaced++; }
+                                        continue;
+                                    }
+                                    Texture2D rep = GetReplacement(Norm(t.name), t);
+                                    if (rep == null) continue;
+                                    swaps.Add(new Swap { mat = m, prop = id, orig = t });   // only happens while t is still the original
+                                    m.SetTexture(id, rep);
+                                    replaced++;
+                                }
+                            }
+                            catch { }
+                            if (++work % 150 == 0) yield return null;   // spread the work over frames
+                        }
+                    }
+                    if (gen == generation) replaced += ScanTerrain();
+                    if (gen == generation) ApplyBars();
+                    // per-object texture overrides (MaterialPropertyBlocks) win over the material, so swap those too
+                    Renderer[] rends = null;
+                    try { rends = UnityEngine.Object.FindObjectsOfType<Renderer>(); } catch { }
+                    if (rends != null)
+                    {
+                        foreach (var r in rends)
+                        {
+                            if (gen != generation) break;
+                            try { replaced += ScanBlock(r, props); } catch { }
+                            if (++work % 200 == 0) yield return null;
+                        }
+                    }
+                    if (replaced > 0) LoggerInstance.Msg("Township Textures: replaced " + replaced + " texture slots");
+                }
+
+                float until = Time.realtimeSinceStartup + Mathf.Max(1f, ScanInterval.Value);
+                while (Time.realtimeSinceStartup < until && gen == generation) yield return null;
+            }
+        }
+
+        readonly MaterialPropertyBlock mpb = new MaterialPropertyBlock();
+        struct BlockSwap { public Renderer r; public int index; public int prop; public Texture orig; }
+        readonly List<BlockSwap> blockSwaps = new List<BlockSwap>();
+
+        int ScanBlock(Renderer r, List<int> props)
+        {
+            if (r == null || !r.HasPropertyBlock()) return 0;
+            var mats = r.sharedMaterials;
+            int n = 0;
+            for (int i = -1; i < mats.Length; i++)
+            {
+                Material m = i < 0 ? r.sharedMaterial : mats[i];
+                if (m == null) continue;
+                if (i < 0) r.GetPropertyBlock(mpb); else r.GetPropertyBlock(mpb, i);
+                if (mpb.isEmpty) continue;
+                props.Clear();
+                m.GetTexturePropertyNameIDs(props);
+                bool changed = false;
+                foreach (int id in props)
+                {
+                    Texture t = mpb.GetTexture(id);
+                    if (t == null || ourTextures.Contains(t.GetInstanceID()) || string.IsNullOrEmpty(t.name)) continue;
+                    var rep = GetReplacement(Norm(t.name), t);
+                    if (rep == null) continue;
+                    blockSwaps.Add(new BlockSwap { r = r, index = i, prop = id, orig = t });
+                    mpb.SetTexture(id, rep);
+                    changed = true; n++;
+                }
+                if (changed) { if (i < 0) r.SetPropertyBlock(mpb); else r.SetPropertyBlock(mpb, i); }
+            }
+            return n;
+        }
+
+        // ---------------- texture arrays (MegaSplat ground) ----------------
+        // Pack files named  <array name>__<layer>.png  (e.g. TOW_Overworld_diff_tarray__3.png) replace that layer.
+        readonly HashSet<string> arraysDumped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<int, Texture2DArray> arrayCache = new Dictionary<int, Texture2DArray>();
+
+        void DumpArray(Texture2DArray arr)
+        {
+            if (!arraysDumped.Add(arr.name)) return;
+            try
+            {
+                string dir = System.IO.Path.Combine(dumpDir, "arrays");
+                Directory.CreateDirectory(dir);
+                bool linear = IsLinear(arr);
+                for (int i = 0; i < arr.depth; i++)
+                {
+                    string file = System.IO.Path.Combine(dir, Norm(arr.name) + "__" + i + ".png");
+                    if (File.Exists(file)) continue;
+                    var tmp = ReadSlice(arr, i, arr.width, arr.height, linear);
+                    File.WriteAllBytes(file, ImageConversion.EncodeToPNG(tmp));
+                    UnityEngine.Object.Destroy(tmp);
+                }
+                LoggerInstance.Msg("Township Textures: saved " + arr.depth + " layers of texture array '" + arr.name + "' to _Dump\\arrays");
+            }
+            catch (Exception e) { LoggerInstance.Warning("Township Textures: couldn't save array " + arr.name + " - " + e.GetBaseException().Message); }
+        }
+
+        static Texture2D ReadSlice(Texture src, int slice, int w, int h, bool linear)
+        {
+            var rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, linear ? RenderTextureReadWrite.Linear : RenderTextureReadWrite.sRGB);
+            var prev = RenderTexture.active;
+            try
+            {
+                if (slice >= 0) Graphics.Blit(src, rt, slice, 0); else Graphics.Blit(src, rt);
+                RenderTexture.active = rt;
+                var tmp = new Texture2D(w, h, TextureFormat.RGBA32, false, linear);
+                tmp.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+                tmp.Apply();
+                return tmp;
+            }
+            finally { RenderTexture.active = prev; RenderTexture.ReleaseTemporary(rt); }
+        }
+
+        Texture2DArray GetArrayReplacement(Texture2DArray arr)
+        {
+            Texture2DArray done;
+            if (arrayCache.TryGetValue(arr.GetInstanceID(), out done)) return done;
+            int hits = 0;
+            for (int i = 0; i < arr.depth; i++) if (index.ContainsKey(Norm(arr.name + "__" + i))) hits++;
+            if (hits == 0) { arrayCache[arr.GetInstanceID()] = null; return null; }
+
+            bool linear = IsLinear(arr);
+            int w = arr.width, h = arr.height;
+            var outArr = new Texture2DArray(w, h, arr.depth, TextureFormat.RGBA32, true, linear);
+            outArr.name = arr.name + " (pack)";
+            outArr.wrapMode = arr.wrapMode; outArr.filterMode = arr.filterMode; outArr.anisoLevel = arr.anisoLevel;
+            for (int i = 0; i < arr.depth; i++)
+            {
+                Texture2D layer = null;
+                string key = Norm(arr.name + "__" + i);
+                if (index.ContainsKey(key))
+                {
+                    var rep = GetReplacement(key, arr);
+                    if (rep != null) layer = ReadSlice(rep, -1, w, h, linear);
+                }
+                if (layer == null) layer = ReadSlice(arr, i, w, h, linear);
+                outArr.SetPixels(layer.GetPixels(), i);
+                UnityEngine.Object.Destroy(layer);
+            }
+            outArr.Apply(true, true);
+            ourTextures.Add(outArr.GetInstanceID());
+            arrayCache[arr.GetInstanceID()] = outArr;
+            LoggerInstance.Msg("Township Textures: replaced " + hits + " of " + arr.depth + " layers in '" + arr.name + "'");
+            return outArr;
+        }
+
+        int ScanTerrain()
+        {
+            int n = 0;
+            TerrainLayer[] layers = null;
+            try { layers = Resources.FindObjectsOfTypeAll<TerrainLayer>(); } catch { return 0; }
+            foreach (var l in layers)
+            {
+                if (l == null) continue;
+                n += TerrainSlot(l, 0, l.diffuseTexture);
+                n += TerrainSlot(l, 1, l.normalMapTexture);
+                n += TerrainSlot(l, 2, l.maskMapTexture);
+            }
+            return n;
+        }
+
+        int TerrainSlot(TerrainLayer l, int slot, Texture2D t)
+        {
+            if (t == null || ourTextures.Contains(t.GetInstanceID())) return 0;
+            var rep = GetReplacement(Norm(t.name), t);
+            if (rep == null) return 0;
+            terrainSwaps.Add(new TerrainSwap { layer = l, slot = slot, orig = t });
+            SetTerrainSlot(l, slot, rep);
+            return 1;
+        }
+
+        static void SetTerrainSlot(TerrainLayer l, int slot, Texture2D t)
+        {
+            if (slot == 0) l.diffuseTexture = t; else if (slot == 1) l.normalMapTexture = t; else l.maskMapTexture = t;
+        }
+
+        void RestoreAll()
+        {
+            foreach (var s in swaps) if (s.mat != null) { try { s.mat.SetTexture(s.prop, s.orig); } catch { } }
+            foreach (var s in terrainSwaps) if (s.layer != null) { try { SetTerrainSlot(s.layer, s.slot, s.orig); } catch { } }
+            foreach (var b in blockSwaps)
+            {
+                if (b.r == null) continue;
+                try
+                {
+                    if (b.index < 0) b.r.GetPropertyBlock(mpb); else b.r.GetPropertyBlock(mpb, b.index);
+                    mpb.SetTexture(b.prop, b.orig);
+                    if (b.index < 0) b.r.SetPropertyBlock(mpb); else b.r.SetPropertyBlock(mpb, b.index);
+                }
+                catch { }
+            }
+            blockSwaps.Clear();
+            RestoreBars();
+            swaps.Clear(); terrainSwaps.Clear(); seenMaterials.Clear();
+            foreach (var t in loaded.Values) if (t != null) UnityEngine.Object.Destroy(t);
+            foreach (var a in arrayCache.Values) if (a != null) UnityEngine.Object.Destroy(a);
+            arrayCache.Clear();
+            loaded.Clear(); ourTextures.Clear();
+        }
+
+        void Reload()
+        {
+            generation++;
+            RestoreAll();
+            MelonPreferences.Load();
+            BuildIndex();
+            LoggerInstance.Msg("Township Textures: reloaded");
+        }
+
+        // ---------------- choosing a pack ----------------
+        string toast = ""; float toastUntil;
+
+        List<string> PackNames()
+        {
+            var names = new List<string>();
+            try
+            {
+                foreach (var d in Directory.GetDirectories(root)) { string n = Path.GetFileName(d); if (!n.StartsWith("_")) names.Add(n); }
+                foreach (var z in Directory.GetFiles(root, "*.zip")) { string n = Path.GetFileName(z); if (!n.StartsWith("_")) names.Add(n); }
+            }
+            catch { }
+            names.Sort(StringComparer.OrdinalIgnoreCase);
+            return names;
+        }
+
+        // ---- used by Mod Menu ----
+        public string[] GetPackChoices()
+        {
+            var c = new List<string> { "" };   // "" = all packs together
+            c.AddRange(PackNames());
+            c.Add("(none)");
+            return c.ToArray();
+        }
+        public string CurrentPack { get { return Enabled != null && !Enabled.Value ? "(none)" : (ActivePacks != null ? ActivePacks.Value.Trim() : ""); } }
+
+        public void SelectPack(string next)
+        {
+            if (!active) return;
+            if (next == "(none)")
+            {
+                Enabled.Value = false; MelonPreferences.Save();
+                generation++; RestoreAll();
+                Toast("Texture pack: NONE (game's own textures)");
+                return;
+            }
+            Enabled.Value = true;
+            ActivePacks.Value = next ?? "";
+            MelonPreferences.Save();
+            Reload();
+            Toast("Texture pack: " + (string.IsNullOrEmpty(next) ? "ALL packs together" : next));
+        }
+
+        void NextPack()
+        {
+            var choices = new List<string>(GetPackChoices());
+            int i = choices.FindIndex(c => string.Equals(c, CurrentPack, StringComparison.OrdinalIgnoreCase));
+            SelectPack(choices[(i + 1) % choices.Count]);
+        }
+
+        void Toast(string s)
+        {
+            toast = s + "      (" + PackKeyPref.Value + " = next pack)";
+            toastUntil = Time.realtimeSinceStartup + 4f;
+            LoggerInstance.Msg("Township Textures: " + s);
+        }
+
+        public override void OnGUI()
+        {
+            if (!active) return;
+            DrawMenu();
+            DrawToast();
+        }
+
+        // ---------------- stat bars (health / hunger / fullness) ----------------
+        // The bars have no texture - ATT's shader fills them with colours. A pack recolours them with
+        //   health_bar.txt   lines like  fill=#d02020  empty=#300808  gain=#ff8080  loss=#ffffff
+        //   or health_bar.png  top half = full colour, bottom half = empty colour
+        // (same for hunger_bar and fullness_bar).
+        static readonly string[] BarNames = { "health", "hunger", "fullness" };
+        static readonly string[][] BarProps = { new[] { "fill", "_FillColor" }, new[] { "empty", "_EmptyColor" }, new[] { "gain", "_PositiveChangeColor" }, new[] { "loss", "_NegativeChangeColor" } };
+        readonly Dictionary<string, Dictionary<string, Color>> barSpecs = new Dictionary<string, Dictionary<string, Color>>(StringComparer.OrdinalIgnoreCase);
+        struct BarOrig { public Material mat; public string prop; public Color col; }
+        readonly List<BarOrig> barOrig = new List<BarOrig>();
+        readonly HashSet<int> barTouched = new HashSet<int>();
+
+        void ReadBarFiles(string pack)
+        {
+            foreach (var bar in BarNames)
+            {
+                try
+                {
+                    var txt = Directory.GetFiles(pack, bar + "_bar.txt", SearchOption.AllDirectories);
+                    var png = Directory.GetFiles(pack, bar + "_bar.png", SearchOption.AllDirectories);
+                    var spec = new Dictionary<string, Color>();
+                    if (txt.Length > 0)
+                    {
+                        foreach (var line in File.ReadAllLines(txt[0]))
+                        {
+                            var kv = line.Split(new[] { '=', ':' }, 2);
+                            if (kv.Length < 2) continue;
+                            string k = kv[0].Trim().ToLowerInvariant(), v = kv[1].Trim();
+                            if (!v.StartsWith("#")) v = "#" + v;
+                            Color c;
+                            foreach (var bp in BarProps) if (bp[0] == k && ColorUtility.TryParseHtmlString(v, out c)) spec[bp[1]] = c;
+                        }
+                    }
+                    else if (png.Length > 0)
+                    {
+                        var t = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                        if (ImageConversion.LoadImage(t, File.ReadAllBytes(png[0]), false))
+                        {
+                            Color top = Average(t, true), bottom = Average(t, false);
+                            spec["_FillColor"] = top;
+                            spec["_EmptyColor"] = bottom;
+                            spec["_PositiveChangeColor"] = Color.Lerp(top, Color.white, 0.35f);
+                            spec["_NegativeChangeColor"] = Color.Lerp(top, Color.white, 0.75f);
+                        }
+                        UnityEngine.Object.Destroy(t);
+                    }
+                    if (spec.Count > 0) { barSpecs[bar] = spec; LoggerInstance.Msg("Township Textures: pack '" + Path.GetFileName(pack) + "' recolours the " + bar + " bar"); }
+                }
+                catch (Exception e) { LoggerInstance.Warning("Township Textures: " + bar + " bar file in " + pack + " - " + e.GetBaseException().Message); }
+            }
+        }
+
+        static Color Average(Texture2D t, bool topHalf)
+        {
+            int h = t.height / 2, y0 = topHalf ? t.height - h : 0;
+            var px = t.GetPixels(0, y0, t.width, Mathf.Max(1, h));
+            Color sum = Color.clear;
+            foreach (var c in px) sum += c;
+            sum /= Mathf.Max(1, px.Length); sum.a = 1f;
+            return sum;
+        }
+
+        void ApplyBars()
+        {
+            if (barSpecs.Count == 0) return;
+            foreach (var r in UnityEngine.Object.FindObjectsOfType<Renderer>())
+            {
+                if (r == null) continue;
+                string n = r.gameObject.name.ToLowerInvariant();
+                if (!n.Contains("statcylinder") && !n.Contains("stat bar") && !n.Contains("statsbar")) continue;
+                string bar = null;
+                foreach (var b in BarNames) if (n.Contains(b)) { bar = b; break; }
+                if (bar == null) { var mn = r.sharedMaterial != null ? r.sharedMaterial.name.ToLowerInvariant() : ""; foreach (var b in BarNames) if (mn.Contains(b)) { bar = b; break; } }
+                Dictionary<string, Color> spec;
+                if (bar == null || !barSpecs.TryGetValue(bar, out spec)) continue;
+                foreach (var m in r.materials)                 // per-player instances, same as the game uses
+                {
+                    if (m == null) continue;
+                    foreach (var kv in spec)
+                    {
+                        if (!m.HasProperty(kv.Key)) continue;
+                        if (barTouched.Add(m.GetInstanceID() * 31 + kv.Key.GetHashCode())) barOrig.Add(new BarOrig { mat = m, prop = kv.Key, col = m.GetColor(kv.Key) });
+                        if (m.GetColor(kv.Key) != kv.Value) m.SetColor(kv.Key, kv.Value);
+                    }
+                }
+            }
+        }
+
+        void RestoreBars()
+        {
+            foreach (var o in barOrig) if (o.mat != null) { try { o.mat.SetColor(o.prop, o.col); } catch { } }
+            barOrig.Clear(); barTouched.Clear();
+        }
+
+        // ---------------- watching the TexturePacks folder ----------------
+        // Add, remove or edit a pack while the game runs: once the folder has stopped changing for a moment
+        // (so a big zip has finished copying), packs reload by themselves.
+        string Signature()
+        {
+            var sb = new StringBuilder();
+            try
+            {
+                foreach (var d in Directory.GetDirectories(root))
+                {
+                    if (Path.GetFileName(d).StartsWith("_")) continue;      // _Dump changes all the time
+                    sb.Append(d).Append('|');
+                    foreach (var f in Directory.GetFiles(d, "*.*", SearchOption.AllDirectories))
+                    {
+                        var fi = new FileInfo(f);
+                        sb.Append(fi.Name).Append(fi.Length).Append(fi.LastWriteTimeUtc.Ticks).Append(';');
+                    }
+                }
+                foreach (var z in Directory.GetFiles(root, "*.zip"))
+                {
+                    var fi = new FileInfo(z);
+                    sb.Append(fi.Name).Append(fi.Length).Append(fi.LastWriteTimeUtc.Ticks).Append(';');
+                }
+            }
+            catch { }
+            return sb.ToString();
+        }
+
+        IEnumerator WatchFolder()
+        {
+            string known = Signature(), pendingSig = null;
+            var before = new HashSet<string>(PackNames(), StringComparer.OrdinalIgnoreCase);
+            while (true)
+            {
+                float until = Time.realtimeSinceStartup + 3f;
+                while (Time.realtimeSinceStartup < until) yield return null;
+                if (!WatchPacks.Value) continue;
+                string now = Signature();
+                if (now == known) { pendingSig = null; continue; }
+                if (now != pendingSig) { pendingSig = now; continue; }   // still changing (copying) - wait one more round
+                known = now; pendingSig = null;
+
+                var after = new HashSet<string>(PackNames(), StringComparer.OrdinalIgnoreCase);
+                var added = new List<string>();
+                foreach (var n in after) if (!before.Contains(n)) added.Add(n);
+                before = after;
+
+                if (Enabled.Value) Reload();
+                if (menuOpen) { packInfo.Clear(); OpenMenu(); }
+                Toast(added.Count > 0 ? "New texture pack found: " + string.Join(", ", added.ToArray()) + (ActivePacks.Value.Trim() == "" ? " (loaded)" : " - pick it in the Home menu")
+                                      : "Texture packs changed - reloaded");
+            }
+        }
+
+        // ---------------- texture pack menu (Home) - laid out like Minecraft's resource pack screen ----------------
+        // Left: Available packs. Right: Selected packs - the top one wins where packs overlap.
+        // Each entry shows pack.png, the name and the description (pack.mcmeta for Minecraft packs, _ABOUT.txt for ours).
+        // Clicks go through Unity's own buttons, with our own mouse reading as a backup; keyboard works too:
+        // Up/Down move, Left/Right switch column, Enter adds/removes, Ctrl+Up/Down reorders, Esc or Done applies.
+        class PackInfo { public string name, desc; public Texture2D icon; }
+        readonly Dictionary<string, PackInfo> packInfo = new Dictionary<string, PackInfo>(StringComparer.OrdinalIgnoreCase);
+        List<string> selList = new List<string>(), availList = new List<string>();
+        bool menuOpen, imguiClicks;
+        Action menuPending, backupAct; float backupAt;
+        readonly List<KeyValuePair<Rect, Action>> hitAreas = new List<KeyValuePair<Rect, Action>>();
+        int availTop, selTop, kbSide, kbIndex;      // scroll offsets, keyboard column (0 avail / 1 selected) and row
+        float menuScale = 1f;
+        Rect availRect, selRect;
+        const float EntryH = 62f, PanelW = 400f, ListH = 372f;
+        CursorLockMode prevLock = CursorLockMode.None; bool prevVisible = true, cursorTaken;
+
+        void OpenMenu()
+        {
+            var all = PackNames();
+            selList = new List<string>();
+            if (Enabled.Value)
+            {
+                string ap = ActivePacks.Value.Trim();
+                if (ap == "")
+                {
+                    // "all packs" mode: show every pack, highest priority on top
+                    var sorted = new List<string>(all);
+                    sorted.Sort((a, b) =>
+                    {
+                        int c = PackPriority(Path.Combine(root, b)).CompareTo(PackPriority(Path.Combine(root, a)));
+                        return c != 0 ? c : StringComparer.OrdinalIgnoreCase.Compare(b, a);
+                    });
+                    selList.AddRange(sorted);
+                }
+                else
+                {
+                    var order = new List<string>(ap.Split(','));   // load order: later wins -> reverse for top-wins
+                    order.Reverse();
+                    foreach (var o in order) { string n = o.Trim(); if (all.Exists(x => string.Equals(x, n, StringComparison.OrdinalIgnoreCase)) && !selList.Contains(n)) selList.Add(n); }
+                }
+            }
+            availList = all.FindAll(n => !selList.Exists(s => string.Equals(s, n, StringComparison.OrdinalIgnoreCase)));
+            availTop = selTop = 0; kbSide = selList.Count > 0 ? 1 : 0; kbIndex = 0;
+            menuOpen = true; MenuCursor(true);
+        }
+
+        void ApplyMenu()
+        {
+            menuOpen = false; MenuCursor(false);
+            if (selList.Count == 0)
+            {
+                Enabled.Value = false; MelonPreferences.Save();
+                generation++; RestoreAll();
+                Toast("Texture packs: none selected (game's own textures)");
+                return;
+            }
+            var order = new List<string>(selList); order.Reverse();   // top of the list loads last and wins
+            Enabled.Value = true;
+            ActivePacks.Value = string.Join(",", order.ToArray());
+            MelonPreferences.Save();
+            Reload();
+            Toast("Texture packs: " + string.Join(" > ", selList.ToArray()));
+        }
+
+        void MenuUpdate()
+        {
+            if (Keys.Down(MenuKeyPref.Value)) { if (menuOpen) ApplyMenu(); else OpenMenu(); }
+            if (!menuOpen) return;
+            MenuCursor(true);   // the game re-locks the cursor; keep it free while the menu is open
+            if (menuPending != null) { var a = menuPending; menuPending = null; backupAct = null; a(); }
+            if (backupAct != null && Time.realtimeSinceStartup - backupAt > 0.35f) { var b = backupAct; backupAct = null; if (!imguiClicks) b(); }
+
+            var kb = UnityEngine.InputSystem.Keyboard.current;
+            if (kb != null)
+            {
+                bool ctrl = kb.leftCtrlKey.isPressed || kb.rightCtrlKey.isPressed;
+                var list = kbSide == 0 ? availList : selList;
+                if (kb.leftArrowKey.wasPressedThisFrame) { kbSide = 0; kbIndex = 0; }
+                if (kb.rightArrowKey.wasPressedThisFrame) { kbSide = 1; kbIndex = 0; }
+                if (kb.downArrowKey.wasPressedThisFrame) { if (ctrl && kbSide == 1) MoveSel(kbIndex, 1); else kbIndex = Mathf.Min(kbIndex + 1, Mathf.Max(0, list.Count - 1)); }
+                if (kb.upArrowKey.wasPressedThisFrame) { if (ctrl && kbSide == 1) MoveSel(kbIndex, -1); else kbIndex = Mathf.Max(0, kbIndex - 1); }
+                if (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame || kb.spaceKey.wasPressedThisFrame)
+                {
+                    if (kbSide == 0 && kbIndex < availList.Count) AddPack(availList[kbIndex]);
+                    else if (kbSide == 1 && kbIndex < selList.Count) RemovePack(selList[kbIndex]);
+                }
+                if (kb.escapeKey.wasPressedThisFrame) ApplyMenu();
+                KeepVisible();
+            }
+
+            var mouse = UnityEngine.InputSystem.Mouse.current;
+            if (mouse != null)
+            {
+                Vector2 p = mouse.position.ReadValue();
+                Vector2 g = new Vector2(p.x / menuScale, (Screen.height - p.y) / menuScale);
+                float wheel = mouse.scroll.ReadValue().y;
+                int max = (int)(ListH / EntryH);
+                if (Mathf.Abs(wheel) > 0.1f)
+                {
+                    int d = wheel > 0 ? -1 : 1;
+                    if (availRect.Contains(g)) availTop = Mathf.Clamp(availTop + d, 0, Mathf.Max(0, availList.Count - max));
+                    if (selRect.Contains(g)) selTop = Mathf.Clamp(selTop + d, 0, Mathf.Max(0, selList.Count - max));
+                }
+                if (!imguiClicks && mouse.leftButton.wasPressedThisFrame)
+                    foreach (var h in hitAreas) if (h.Key.Contains(g)) { backupAct = h.Value; backupAt = Time.realtimeSinceStartup; break; }
+            }
+        }
+
+        void KeepVisible()
+        {
+            int max = (int)(ListH / EntryH);
+            var list = kbSide == 0 ? availList : selList;
+            kbIndex = Mathf.Clamp(kbIndex, 0, Mathf.Max(0, list.Count - 1));
+            if (kbSide == 0) { if (kbIndex < availTop) availTop = kbIndex; if (kbIndex >= availTop + max) availTop = kbIndex - max + 1; }
+            else { if (kbIndex < selTop) selTop = kbIndex; if (kbIndex >= selTop + max) selTop = kbIndex - max + 1; }
+        }
+
+        void AddPack(string n) { availList.Remove(n); selList.Insert(0, n); }            // new packs go on top, like Minecraft
+        void RemovePack(string n) { selList.Remove(n); if (!availList.Contains(n)) availList.Add(n); availList.Sort(StringComparer.OrdinalIgnoreCase); }
+        void MoveSel(int i, int d)
+        {
+            int j = i + d;
+            if (i < 0 || j < 0 || i >= selList.Count || j >= selList.Count) return;
+            var t = selList[i]; selList[i] = selList[j]; selList[j] = t;
+            if (kbSide == 1 && kbIndex == i) kbIndex = j;
+        }
+
+        void OpenFolder()
+        {
+            try { System.Diagnostics.Process.Start("explorer.exe", "\"" + root + "\""); }
+            catch { try { Application.OpenURL("file:///" + root.Replace('\\', '/')); } catch { } }
+        }
+
+        void MenuCursor(bool free)
+        {
+            if (free)
+            {
+                if (!cursorTaken) { prevLock = Cursor.lockState; prevVisible = Cursor.visible; cursorTaken = true; }
+                Cursor.lockState = CursorLockMode.None; Cursor.visible = true;
+            }
+            else if (cursorTaken) { Cursor.lockState = prevLock; Cursor.visible = prevVisible; cursorTaken = false; }
+        }
+
+        // ---- pack icon / name / description ----
+        PackInfo GetPackInfo(string pack)
+        {
+            PackInfo pi;
+            if (packInfo.TryGetValue(pack, out pi)) return pi;
+            pi = new PackInfo { name = pack.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ? pack.Substring(0, pack.Length - 4) : pack };
+            string path = Path.Combine(root, pack);
+            byte[] iconBytes = null; string meta = null, about = null;
+            try
+            {
+                if (File.Exists(path))
+                {
+                    using (var fs = File.OpenRead(path))
+                    using (var zip = new ZipArchive(fs, ZipArchiveMode.Read))
+                    {
+                        ZipArchiveEntry png = null, mc = null;
+                        foreach (var e in zip.Entries)
+                        {
+                            string fn = e.FullName.Replace('\\', '/');
+                            int depth = fn.Split('/').Length;
+                            if (e.Name.Equals("pack.png", StringComparison.OrdinalIgnoreCase) && depth <= 2 && (png == null || fn.Length < png.FullName.Length)) png = e;
+                            if (e.Name.Equals("pack.mcmeta", StringComparison.OrdinalIgnoreCase) && depth <= 2 && (mc == null || fn.Length < mc.FullName.Length)) mc = e;
+                        }
+                        if (png != null) using (var s = png.Open()) using (var ms = new MemoryStream()) { s.CopyTo(ms); iconBytes = ms.ToArray(); }
+                        if (mc != null) using (var s = mc.Open()) using (var r = new StreamReader(s)) meta = r.ReadToEnd();
+                    }
+                }
+                else if (Directory.Exists(path))
+                {
+                    string png = Path.Combine(path, "pack.png");
+                    if (File.Exists(png)) iconBytes = File.ReadAllBytes(png);
+                    string mc = Path.Combine(path, "pack.mcmeta");
+                    if (File.Exists(mc)) meta = File.ReadAllText(mc);
+                    string ab = Path.Combine(path, "_ABOUT.txt");
+                    if (File.Exists(ab)) about = File.ReadAllText(ab);
+                    if (iconBytes == null)                                   // no pack.png: use one of the pack's own images
+                        foreach (var f in Directory.GetFiles(path, "*.png", SearchOption.AllDirectories))
+                            if (!Path.GetFileName(f).StartsWith("ColorPalette", StringComparison.OrdinalIgnoreCase) && new FileInfo(f).Length < 4000000) { iconBytes = File.ReadAllBytes(f); break; }
+                }
+            }
+            catch { }
+
+            if (iconBytes != null)
+            {
+                var t = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                if (ImageConversion.LoadImage(t, iconBytes, true)) { t.filterMode = t.width <= 128 ? FilterMode.Point : FilterMode.Bilinear; pi.icon = t; }
+                else UnityEngine.Object.Destroy(t);
+            }
+            if (meta != null) pi.desc = McDescription(meta);
+            if (pi.desc == null && about != null)
+            {
+                var lines = about.Replace("\r", "").Split('\n');
+                pi.desc = lines.Length > 1 ? lines[1].Trim() : lines[0].Trim();
+            }
+            if (string.IsNullOrEmpty(pi.desc)) pi.desc = File.Exists(path) ? "Minecraft resource pack" : "Texture pack";
+            packInfo[pack] = pi;
+            return pi;
+        }
+
+        static string McDescription(string json)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(json, "\"description\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+            string d = null;
+            if (m.Success) d = m.Groups[1].Value;
+            else
+            {
+                var parts = System.Text.RegularExpressions.Regex.Matches(json, "\"text\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+                var sb = new StringBuilder();
+                foreach (System.Text.RegularExpressions.Match p in parts) sb.Append(p.Groups[1].Value);
+                if (sb.Length > 0) d = sb.ToString();
+            }
+            if (d == null) return null;
+            d = System.Text.RegularExpressions.Regex.Replace(d, "\u00a7.|\\\\u00a7.", "");   // Minecraft colour codes
+            return d.Replace("\\n", " ").Replace("\\\"", "\"").Trim();
+        }
+
+        // ---- drawing ----
+        void DrawMenu()
+        {
+            if (!menuOpen) return;
+            if (Event.current != null && Event.current.type == EventType.MouseDown) imguiClicks = true;
+            menuScale = Mathf.Max(1f, Screen.height / 900f);
+            GUI.matrix = Matrix4x4.Scale(new Vector3(menuScale, menuScale, 1));
+            if (Event.current.type == EventType.Repaint) hitAreas.Clear();
+
+            float sw = Screen.width / menuScale;
+            float W = PanelW * 2 + 60, x0 = Mathf.Max(10, (sw - W) / 2), y0 = 30;
+            var dark = new Color(0.07f, 0.07f, 0.08f, 0.94f);
+            GUI.color = dark; GUI.DrawTexture(new Rect(x0, y0, W, ListH + 150), Texture2D.whiteTexture); GUI.color = Color.white;
+
+            var title = new GUIStyle(GUI.skin.label) { fontSize = 18, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+            GUI.Label(new Rect(x0, y0 + 6, W, 26), "Select Texture Packs", title);
+            var hint = new GUIStyle(GUI.skin.label) { fontSize = 11, alignment = TextAnchor.MiddleCenter };
+            GUI.color = new Color(0.75f, 0.75f, 0.75f);
+            GUI.Label(new Rect(x0, y0 + 30, W, 18), "Top of Selected wins where packs overlap.  Keys: arrows, Enter, Ctrl+Up/Down, Esc = Done", hint);
+            GUI.color = Color.white;
+
+            availRect = new Rect(x0 + 20, y0 + 74, PanelW, ListH);
+            selRect = new Rect(x0 + 40 + PanelW, y0 + 74, PanelW, ListH);
+            DrawColumn("Available", availRect, availList, ref availTop, false);
+            DrawColumn("Selected", selRect, selList, ref selTop, true);
+
+            float by = y0 + 74 + ListH + 16;
+            var btn = new GUIStyle(GUI.skin.button) { fontSize = 13 };
+            var openR = new Rect(x0 + 20 + PanelW / 2 - 110, by, 220, 30);
+            var doneR = new Rect(x0 + 40 + PanelW + PanelW / 2 - 110, by, 220, 30);
+            Button(openR, "Open Pack Folder", btn, OpenFolder);
+            Button(doneR, "Done", btn, ApplyMenu);
+            GUI.matrix = Matrix4x4.identity;
+        }
+
+        void DrawColumn(string heading, Rect r, List<string> list, ref int top, bool selected)
+        {
+            var head = new GUIStyle(GUI.skin.label) { fontSize = 14, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+            GUI.Label(new Rect(r.x, r.y - 24, r.width, 22), heading, head);
+            GUI.color = new Color(0, 0, 0, 0.55f); GUI.DrawTexture(r, Texture2D.whiteTexture); GUI.color = Color.white;
+
+            int max = (int)(ListH / EntryH);
+            top = Mathf.Clamp(top, 0, Mathf.Max(0, list.Count - max));
+            var name = new GUIStyle(GUI.skin.label) { fontSize = 13, fontStyle = FontStyle.Bold, clipping = TextClipping.Clip };
+            var desc = new GUIStyle(GUI.skin.label) { fontSize = 11, wordWrap = true, clipping = TextClipping.Clip };
+            var small = new GUIStyle(GUI.skin.button) { fontSize = 13, fontStyle = FontStyle.Bold, padding = new RectOffset(0, 0, 0, 0) };
+
+            if (list.Count == 0)
+            {
+                GUI.color = new Color(0.6f, 0.6f, 0.6f);
+                GUI.Label(new Rect(r.x + 12, r.y + 12, r.width - 24, 40), selected ? "Nothing selected - the game's own textures" : "All packs are selected", desc);
+                GUI.color = Color.white;
+            }
+
+            for (int i = top; i < list.Count && i < top + max; i++)
+            {
+                string pack = list[i];
+                var pi = GetPackInfo(pack);
+                float y = r.y + (i - top) * EntryH;
+                var row = new Rect(r.x + 2, y + 2, r.width - 4, EntryH - 4);
+                bool kbHere = (kbSide == (selected ? 1 : 0)) && kbIndex == i;
+                GUI.color = kbHere ? new Color(1f, 1f, 1f, 0.18f) : new Color(1f, 1f, 1f, 0.05f);
+                GUI.DrawTexture(row, Texture2D.whiteTexture);
+                GUI.color = Color.white;
+
+                var iconR = new Rect(row.x + 6, row.y + 5, 48, 48);
+                if (pi.icon != null) GUI.DrawTexture(iconR, pi.icon, ScaleMode.ScaleToFit);
+                else { GUI.color = new Color(0.3f, 0.3f, 0.35f); GUI.DrawTexture(iconR, Texture2D.whiteTexture); GUI.color = Color.white; GUI.Label(iconR, pi.name.Substring(0, 1).ToUpperInvariant(), new GUIStyle(GUI.skin.label) { fontSize = 22, alignment = TextAnchor.MiddleCenter }); }
+
+                float bw = 26;
+                int buttons = selected ? 3 : 1;
+                float textW = row.width - 66 - buttons * (bw + 4) - 6;
+                GUI.Label(new Rect(row.x + 62, row.y + 3, textW, 20), pi.name, name);
+                GUI.color = new Color(0.72f, 0.72f, 0.72f);
+                GUI.Label(new Rect(row.x + 62, row.y + 22, textW, 34), pi.desc, desc);
+                GUI.color = Color.white;
+
+                float bx = row.xMax - (bw + 4) * buttons;
+                float byy = row.y + (row.height - 26) / 2;
+                if (!selected) Button(new Rect(bx, byy, bw, 26), ">", small, () => AddPack(pack));
+                else
+                {
+                    int idx = i;
+                    Button(new Rect(bx, byy, bw, 26), "<", small, () => RemovePack(pack));
+                    if (idx > 0) Button(new Rect(bx + bw + 4, byy, bw, 26), "^", small, () => MoveSel(idx, -1));
+                    if (idx < list.Count - 1) Button(new Rect(bx + (bw + 4) * 2, byy, bw, 26), "v", small, () => MoveSel(idx, 1));
+                }
+            }
+            if (list.Count > max)
+            {
+                var s = new GUIStyle(GUI.skin.label) { fontSize = 10, alignment = TextAnchor.MiddleRight };
+                GUI.Label(new Rect(r.x, r.yMax + 1, r.width - 4, 14), (top + 1) + "-" + Mathf.Min(list.Count, top + max) + " of " + list.Count + "  (scroll)", s);
+            }
+        }
+
+        void Button(Rect r, string text, GUIStyle style, Action act)
+        {
+            if (Event.current.type == EventType.Repaint) hitAreas.Add(new KeyValuePair<Rect, Action>(r, act));
+            if (GUI.Button(r, text, style) && menuPending == null) menuPending = act;
+        }
+
+        void DrawToast()
+        {
+            if (Time.realtimeSinceStartup > toastUntil) return;
+            float sc = Mathf.Max(1f, Screen.height / 900f);
+            GUI.matrix = Matrix4x4.Scale(new Vector3(sc, sc, 1));
+            var r = new Rect(20, 20, 700, 40);
+            GUI.color = new Color(0, 0, 0, 0.7f); GUI.Box(r, "");
+            GUI.color = Color.black; GUI.Label(new Rect(r.x + 11, r.y + 11, r.width, r.height), toast);
+            GUI.color = Color.yellow; GUI.Label(new Rect(r.x + 10, r.y + 10, r.width, r.height), toast);
+        }
+
+        // ---------------- diagnose ----------------
+        void Diagnose()
+        {
+            var sb = new StringBuilder();
+            var cam = Camera.main;
+            if (cam == null) foreach (var c in Camera.allCameras) if (c != null && c.stereoTargetEye != StereoTargetEyeMask.None) { cam = c; break; }
+            Vector3 eye = cam != null ? cam.transform.position : Vector3.zero;
+            sb.Append("Township Textures diagnose  ").Append(DateTime.Now.ToString("u")).Append("  camera ").Append(cam != null ? cam.name : "none").Append(" at ").Append(eye).Append("\r\n\r\n");
+
+            var done = new HashSet<int>();
+            RaycastHit hit;
+            if (FirstHitNotPlayer(eye, Vector3.down, 50f, out hit))
+            { sb.Append("=== UNDER YOUR FEET: ").Append(ObjPath(hit.collider.transform)).Append("\r\n"); DescribeAround(sb, hit.collider, hit.point, done); }
+            if (cam != null && FirstHitNotPlayer(eye, cam.transform.forward, 30f, out hit))
+            { sb.Append("=== IN FRONT OF YOU: ").Append(ObjPath(hit.collider.transform)).Append("\r\n"); DescribeAround(sb, hit.collider, hit.point, done); }
+
+            sb.Append("=== CLOSE TO YOUR HEAD/HANDS (1.3 m)\r\n");
+            int k = 0;
+            foreach (var r in UnityEngine.Object.FindObjectsOfType<Renderer>())
+            {
+                if (r == null || !r.enabled || k >= 25) continue;
+                if ((r.bounds.ClosestPoint(eye) - eye).sqrMagnitude > 1.3f * 1.3f) continue;
+                if (done.Add(r.GetInstanceID())) { Describe(sb, r); k++; }
+            }
+
+            sb.Append("\r\n=== LOADED MATERIALS THAT LOOK LIKE GROUND / WORLD (name or shader)\r\n");
+            int gm = 0;
+            foreach (var m in Resources.FindObjectsOfTypeAll<Material>())
+            {
+                if (m == null || gm >= 80) continue;
+                string key = (m.name + " " + (m.shader != null ? m.shader.name : "")).ToLowerInvariant();
+                if (key.Contains("terrain") || key.Contains("ground") || key.Contains("forest") || key.Contains("soil") || key.Contains("splat")
+                    || key.Contains("biome") || key.Contains("landscape") || key.Contains("world") || key.Contains("dirt") || key.Contains("grass"))
+                { DescribeMaterial(sb, m, null); gm++; }
+            }
+
+            sb.Append("\r\n=== TERRAINS\r\n");
+            foreach (var t in Terrain.activeTerrains)
+            {
+                if (t == null) continue;
+                sb.Append("Terrain ").Append(ObjPath(t.transform)).Append("  material ").Append(t.materialTemplate != null ? t.materialTemplate.name + " / " + t.materialTemplate.shader.name : "(built-in)").Append("\r\n");
+                if (t.materialTemplate != null) DescribeMaterial(sb, t.materialTemplate, null);
+                if (t.terrainData != null)
+                    foreach (var l in t.terrainData.terrainLayers)
+                        if (l != null) sb.Append("    layer ").Append(l.name).Append(": diffuse=").Append(TexName(l.diffuseTexture)).Append("\r\n");
+            }
+
+            Directory.CreateDirectory(dumpDir);
+            string file = System.IO.Path.Combine(dumpDir, "diagnose.txt");
+            File.WriteAllText(file, sb.ToString());
+            LoggerInstance.Msg("Township Textures: diagnose written to " + file);
+        }
+
+        static bool FirstHitNotPlayer(Vector3 from, Vector3 dir, float dist, out RaycastHit best)
+        {
+            best = new RaycastHit();
+            var hits = Physics.RaycastAll(from, dir, dist, ~0, QueryTriggerInteraction.Ignore);
+            Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+            foreach (var h in hits)
+            {
+                string root = h.collider.transform.root.name.ToLowerInvariant();
+                if (root.Contains("player") || root.Contains("vr player")) continue;
+                best = h; return true;
+            }
+            return false;
+        }
+
+        void DescribeAround(StringBuilder sb, Collider c, Vector3 point, HashSet<int> done)
+        {
+            var list = new List<Renderer>();
+            list.AddRange(c.GetComponentsInChildren<Renderer>());
+            var parent = c.GetComponentInParent<Renderer>();
+            if (parent != null) list.Add(parent);
+            if (c.transform.parent != null) list.AddRange(c.transform.parent.GetComponentsInChildren<Renderer>());
+            int k = 0;
+            foreach (var r in list) if (r != null && k < 12 && done.Add(r.GetInstanceID())) { Describe(sb, r); k++; }
+            if (k == 0) sb.Append("  (no renderer on this collider - it may be drawn by a separate object)\r\n");
+            sb.Append("\r\n");
+        }
+
+        void Describe(StringBuilder sb, Renderer r)
+        {
+            sb.Append("  Renderer ").Append(ObjPath(r.transform)).Append(" (").Append(r.GetType().Name).Append(")").Append(r.HasPropertyBlock() ? " [has per-object overrides]" : "").Append("\r\n");
+            var mats = r.sharedMaterials;
+            for (int i = 0; i < mats.Length; i++)
+            {
+                if (mats[i] == null) continue;
+                MaterialPropertyBlock b = null;
+                if (r.HasPropertyBlock()) { b = new MaterialPropertyBlock(); r.GetPropertyBlock(b, i); if (b.isEmpty) r.GetPropertyBlock(b); }
+                DescribeMaterial(sb, mats[i], b);
+            }
+        }
+
+        void DescribeMaterial(StringBuilder sb, Material m, MaterialPropertyBlock b)
+        {
+            sb.Append("    material ").Append(m.name).Append("  shader ").Append(m.shader != null ? m.shader.name : "?").Append("\r\n");
+            foreach (var pn in m.GetTexturePropertyNames())
+            {
+                Texture t = m.GetTexture(pn);
+                Texture o = b != null ? b.GetTexture(pn) : null;
+                if (t == null && o == null) continue;
+                sb.Append("      ").Append(pn).Append(" = ").Append(TexName(t));
+                if (o != null) sb.Append("   override = ").Append(TexName(o));
+                sb.Append("\r\n");
+            }
+        }
+
+        string TexName(Texture t)
+        {
+            if (t == null) return "none";
+            string n = t.name;
+            string tag = ourTextures.Contains(t.GetInstanceID()) ? "  [PACK]" : (index.ContainsKey(Norm(n)) ? "  [in pack, not applied yet]" : "  [not in pack]");
+            return "'" + n + "' " + t.GetType().Name + " " + t.width + "x" + t.height + tag;
+        }
+
+        static string ObjPath(Transform t)
+        {
+            string s = t.name;
+            for (int i = 0; i < 3 && t.parent != null; i++) { t = t.parent; s = t.name + "/" + s; }
+            return s;
+        }
+
+        // ---------------- dump ----------------
+        IEnumerator Dump(bool auto)
+        {
+            busyDump = true;
+            Directory.CreateDirectory(dumpDir);
+            if (!auto) LoggerInstance.Msg("Township Textures: dumping...");
+
+            // 1. every loaded texture name (auto mode: at most once a minute)
+            var names = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            bool writeNames = !auto || Time.realtimeSinceStartup >= nextNamesWrite;
+            if (writeNames) foreach (var t in Resources.FindObjectsOfTypeAll<Texture2D>())
+            {
+                if (t == null || string.IsNullOrEmpty(t.name) || ourTextures.Contains(t.GetInstanceID())) continue;
+                names[t.name] = t.width + "x" + t.height + (IsLinear(t) ? "  linear (normal/mask map?)" : "");
+            }
+            var sb = new StringBuilder("Texture names currently loaded. Name your PNG exactly like this (plus .png).\r\n\r\n");
+            foreach (var kv in names) sb.Append(kv.Key).Append("    ").Append(kv.Value).Append("\r\n");
+            if (writeNames)
+            {
+                File.WriteAllText(Path.Combine(dumpDir, "texture_names.txt"), sb.ToString());
+                nextNamesWrite = Time.realtimeSinceStartup + 60f;
+            }
+            yield return null;
+
+            // 2. PNGs of what's near you
+            var cam = Camera.main;
+            Vector3 here = cam != null ? cam.transform.position : Vector3.zero;
+            float r = Mathf.Max(1f, auto ? AutoDumpRadius.Value : DumpRadius.Value);
+            var near = new Dictionary<int, Texture>();
+            var props = new List<int>();
+            foreach (var rend in UnityEngine.Object.FindObjectsOfType<Renderer>())
+            {
+                if (rend == null || !rend.enabled) continue;
+                if ((rend.bounds.ClosestPoint(here) - here).sqrMagnitude > r * r) continue;
+                foreach (var m in rend.sharedMaterials)
+                {
+                    if (m == null) continue;
+                    props.Clear();
+                    try { m.GetTexturePropertyNameIDs(props); } catch { continue; }
+                    foreach (int id in props)
+                    {
+                        var t = m.GetTexture(id);
+                        if (t is Texture2D && !string.IsNullOrEmpty(t.name) && !ourTextures.Contains(t.GetInstanceID())
+                            && t.width >= 32 && t.height >= 32 && !dumpedNames.Contains(t.name)) near[t.GetInstanceID()] = t;
+                    }
+                }
+            }
+
+            int saved = 0;
+            foreach (var t in near.Values)
+            {
+                if (t == null) continue;
+                dumpedNames.Add(t.name);
+                string file = Path.Combine(dumpDir, Norm(t.name) + ".png");
+                if (!File.Exists(file))
+                {
+                    try { File.WriteAllBytes(file, ToPng(t)); saved++; }
+                    catch (Exception e) { LoggerInstance.Warning("Township Textures: couldn't save " + t.name + " - " + e.GetBaseException().Message); }
+                    if (auto || saved % 4 == 0) yield return null;   // auto: one per frame, so no big hitch
+                }
+            }
+            if (!auto || saved > 0) LoggerInstance.Msg("Township Textures: " + (auto ? "auto-saved" : "dump done -") + " " + saved + " new PNGs from " + near.Count + " textures near you, in " + dumpDir + (writeNames ? " (" + names.Count + " names listed)" : ""));
+            busyDump = false;
+        }
+
+        static readonly string[] SkipWords = { "glyph_", "landmark", "ldr_lll", "ramp", "mappiece", "font", "sdf", "pico4", "emoji", "normal", "bumpmap", "_metal", "occlusion", "emission", "spritesheet", "launcher_", "gridbox", "lut", "noise", "perlin", "clouds", "gradient" };
+
+        static bool WorthDumping(Texture2D t)
+        {
+            if (t == null || string.IsNullOrEmpty(t.name) || t.width < 8 || t.height < 8) return false;
+            string n = t.name.ToLowerInvariant();
+            foreach (var w in SkipWords) if (n.Contains(w)) return false;
+            return true;
+        }
+
+        // One-time export of every useful texture the game has, so packs can be made without walking around.
+        IEnumerator FullDumpRun()
+        {
+            float until = Time.realtimeSinceStartup + 20f;
+            while (Time.realtimeSinceStartup < until) yield return null;
+            while (busyDump) yield return null;
+            busyDump = true;
+            Directory.CreateDirectory(dumpDir);
+            LoggerInstance.Msg("Township Textures: FULL DUMP starting - this takes a few minutes, stay at the main menu");
+            yield return null;
+
+            var all = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
+            Texture2D[] fromResources = new Texture2D[0];
+            try { fromResources = Resources.LoadAll<Texture2D>(""); } catch (Exception e) { LoggerInstance.Warning("Township Textures: Resources load failed - " + e.GetBaseException().Message); }
+            foreach (var t in fromResources) Consider(all, t);
+            foreach (var t in Resources.FindObjectsOfTypeAll<Texture2D>()) Consider(all, t);
+
+            int done = 0, saved = 0;
+            var listing = new StringBuilder();
+            foreach (var t in all.Values)
+            {
+                done++;
+                if (t == null) continue;
+                listing.Append(t.name).Append("    ").Append(t.width).Append('x').Append(t.height).Append("\r\n");
+                string file = Path.Combine(dumpDir, Norm(t.name) + ".png");
+                if (!File.Exists(file))
+                {
+                    try { File.WriteAllBytes(file, ToPng(t)); saved++; }
+                    catch (Exception e) { LoggerInstance.Warning("Township Textures: couldn't save " + t.name + " - " + e.GetBaseException().Message); }
+                }
+                dumpedNames.Add(t.name);
+                if (done % 50 == 0) LoggerInstance.Msg("Township Textures: full dump " + done + "/" + all.Count);
+                yield return null;
+            }
+            File.WriteAllText(Path.Combine(dumpDir, "full_dump_list.txt"), listing.ToString());
+            File.WriteAllText(Path.Combine(dumpDir, "FULL_DUMP_DONE.txt"), DateTime.Now.ToString("u") + "  " + saved + " textures saved\r\n");
+            FullDump.Value = false;
+            MelonPreferences.Save();
+            LoggerInstance.Msg("Township Textures: FULL DUMP DONE - " + saved + " textures saved to " + dumpDir);
+            busyDump = false;
+        }
+
+        static void Consider(Dictionary<string, Texture2D> all, Texture2D t)
+        {
+            if (!WorthDumping(t)) return;
+            Texture2D have;
+            if (all.TryGetValue(t.name, out have) && have != null && have.width * have.height >= t.width * t.height) return;
+            all[t.name] = t;
+        }
+
+        IEnumerator AutoDumpLoop()
+        {
+            float wait = 15f;   // let the world load first
+            while (true)
+            {
+                float until = Time.realtimeSinceStartup + wait;
+                while (Time.realtimeSinceStartup < until) yield return null;
+                wait = 8f;
+                if (!AutoDump.Value || busyDump || Camera.main == null) continue;
+                IEnumerator run = null;
+                try { run = Dump(true); } catch { }
+                if (run == null) continue;
+                while (true)
+                {
+                    bool more;
+                    try { more = run.MoveNext(); }
+                    catch (Exception e) { LoggerInstance.Warning("Township Textures: auto-save hiccup - " + e.GetBaseException().Message); more = false; busyDump = false; }
+                    if (!more) break;
+                    yield return run.Current;
+                }
+            }
+        }
+
+        static byte[] ToPng(Texture src)
+        {
+            bool linear = IsLinear(src);
+            var rt = RenderTexture.GetTemporary(src.width, src.height, 0, RenderTextureFormat.ARGB32,
+                linear ? RenderTextureReadWrite.Linear : RenderTextureReadWrite.sRGB);
+            var prev = RenderTexture.active;
+            Texture2D tmp = null;
+            try
+            {
+                Graphics.Blit(src, rt);
+                RenderTexture.active = rt;
+                tmp = new Texture2D(src.width, src.height, TextureFormat.RGBA32, false, linear);
+                tmp.ReadPixels(new Rect(0, 0, src.width, src.height), 0, 0);
+                tmp.Apply();
+                return ImageConversion.EncodeToPNG(tmp);
+            }
+            finally
+            {
+                RenderTexture.active = prev;
+                RenderTexture.ReleaseTemporary(rt);
+                if (tmp != null) UnityEngine.Object.Destroy(tmp);
+            }
+        }
+
+        void WriteReadme()
+        {
+            string p = Path.Combine(root, "README.txt");
+            if (File.Exists(p)) return;
+            File.WriteAllText(p,
+"TEXTURE PACKS for A Township Tale (Township Textures mod)\r\n\r\n" +
+"1. Make a folder in here for your pack, e.g.  TexturePacks\\My Pack\\\r\n" +
+"2. Put .png or .jpg files in it, named exactly like the game texture they replace,\r\n" +
+"   OR use simple names: dirt, stone, rock, cliff, cave, boulder, cobblestone, snow, planks, wood, log, bark,\r\n" +
+"   timber, fence, brick, stonebrick, wall, ruins, roof, thatch, hay, straw, iron, metal, cloth, canvas, wool,\r\n" +
+"   leather, sandstone, pot, clay, crystal, coal, ore, gravestone, mud, gravel  (e.g. stone.png).\r\n" +
+"   Minecraft block names work too (oak_planks.png, cobblestone.png ...). Exact game names win over simple ones.\r\n" +
+"   Subfolders inside a pack are fine.\r\n" +
+"3. In game, press Home to reload packs after editing (ReloadKey in MelonPreferences.cfg). No restart needed.\r\n\r\n" +
+"FINDING NAMES: stand near something and press F6. _Dump\\texture_names.txt lists every\r\n" +
+"loaded texture, and _Dump\\ gets PNGs of the textures on things near you. Copy one into your\r\n" +
+"pack folder, edit it, press Home.\r\n\r\n" +
+"NOTES\r\n" +
+"- Folders starting with _ are ignored.\r\n" +
+"- Several packs load alphabetically; later ones win. Set ActivePacks in MelonPreferences.cfg to pick.\r\n" +
+"- Dumped normal maps (names with Normal/Bump, marked 'linear' in the list) may look odd; that's\r\n" +
+"  how the game stores them. Edit them as normal maps (blue-ish RGB) and they'll still work.\r\n" +
+"- Bigger textures use more video memory. Keep sizes powers of two (512, 1024, 2048).\r\n");
+        }
+    }
+
+    // ATT uses Unity's new Input System, so the old UnityEngine.Input class throws. Read the keyboard here instead.
+    static class Keys
+    {
+        static readonly System.Collections.Generic.Dictionary<string, UnityEngine.InputSystem.Key> cache =
+            new System.Collections.Generic.Dictionary<string, UnityEngine.InputSystem.Key>(System.StringComparer.OrdinalIgnoreCase);
+
+        public static bool Down(string name)
+        {
+            var kb = UnityEngine.InputSystem.Keyboard.current;
+            if (kb == null || string.IsNullOrEmpty(name)) return false;
+            UnityEngine.InputSystem.Key k;
+            if (!cache.TryGetValue(name, out k))
+            {
+                string n = name.Trim().Replace("Keypad", "Numpad").Replace("Alpha", "Digit");
+                try { k = (UnityEngine.InputSystem.Key)System.Enum.Parse(typeof(UnityEngine.InputSystem.Key), n, true); }
+                catch { k = UnityEngine.InputSystem.Key.None; MelonLoader.MelonLogger.Warning("Unknown key name '" + name + "'"); }
+                cache[name] = k;
+            }
+            return k != UnityEngine.InputSystem.Key.None && kb[k].wasPressedThisFrame;
+        }
+    }
+}

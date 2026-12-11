@@ -1,0 +1,11 @@
+bin/
+obj/
+*.dll
+*.pdb
+*.user
+.vs/
+__pycache__/
+# game assets and texture packs are not ours to share
+*.png
+*.zip
+_Dump/
