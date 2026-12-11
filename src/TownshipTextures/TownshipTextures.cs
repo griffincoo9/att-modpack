@@ -20,7 +20,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.4.2", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.4.3", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -1386,7 +1386,8 @@ namespace TownshipTextures
                 if (dist > 1.5f) continue;
                 string root = r.transform.root.name.ToLowerInvariant();
                 string path = ObjPath(r.transform).ToLowerInvariant();
-                if (root.Contains("player") || path.Contains("stat bars") || path.Contains("playerarmor") || path.Contains("weightindicator")) continue;
+                if (path.Contains("stat bars") || path.Contains("playerarmor") || path.Contains("weightindicator")) continue;
+                if (root.Contains("player") && !HeldItem(r.transform)) continue;   // your body, but keep what your hands hold
                 near.Add(new KeyValuePair<float, Renderer>(dist, r));
             }
             near.Sort((a, b) => a.Key.CompareTo(b.Key));
@@ -1438,6 +1439,23 @@ namespace TownshipTextures
             string file = System.IO.Path.Combine(dumpDir, "diagnose.txt");
             File.WriteAllText(file, sb.ToString());
             LoggerInstance.Msg("Township Textures: diagnose written to " + file);
+        }
+
+        // A held item is its own game object (named like "12345 - Gotera Core(Clone)") attached under the player.
+        static bool HeldItem(Transform t)
+        {
+            for (var p = t; p != null && p.parent != null; p = p.parent)
+            {
+                string n = p.name;
+                int dash = n.IndexOf(" - ");
+                if (dash > 0 && dash < 9)
+                {
+                    bool digits = true;
+                    for (int i = 0; i < dash; i++) if (!char.IsDigit(n[i])) { digits = false; break; }
+                    if (digits && n.IndexOf("Player", StringComparison.OrdinalIgnoreCase) < 0) return true;
+                }
+            }
+            return false;
         }
 
         static bool FirstHitNotPlayer(Vector3 from, Vector3 dir, float dist, out RaycastHit best)
