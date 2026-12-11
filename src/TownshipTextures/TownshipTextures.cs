@@ -20,7 +20,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.4.1", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.4.2", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -1377,13 +1377,24 @@ namespace TownshipTextures
             if (cam != null && FirstHitNotPlayer(eye, cam.transform.forward, 30f, out hit))
             { sb.Append("=== IN FRONT OF YOU: ").Append(ObjPath(hit.collider.transform)).Append("\r\n"); DescribeAround(sb, hit.collider, hit.point, done); }
 
-            sb.Append("=== CLOSE TO YOUR HEAD/HANDS (1.3 m)\r\n");
-            int k = 0;
+            sb.Append("=== THINGS IN YOUR HANDS AND CLOSE BY (1.5 m, nearest first; your own body, armour and stat bars left out)\r\n");
+            var near = new List<KeyValuePair<float, Renderer>>();
             foreach (var r in UnityEngine.Object.FindObjectsOfType<Renderer>())
             {
-                if (r == null || !r.enabled || k >= 25) continue;
-                if ((r.bounds.ClosestPoint(eye) - eye).sqrMagnitude > 1.3f * 1.3f) continue;
-                if (done.Add(r.GetInstanceID())) { Describe(sb, r); k++; }
+                if (r == null || !r.enabled) continue;
+                float dist = (r.bounds.ClosestPoint(eye) - eye).magnitude;
+                if (dist > 1.5f) continue;
+                string root = r.transform.root.name.ToLowerInvariant();
+                string path = ObjPath(r.transform).ToLowerInvariant();
+                if (root.Contains("player") || path.Contains("stat bars") || path.Contains("playerarmor") || path.Contains("weightindicator")) continue;
+                near.Add(new KeyValuePair<float, Renderer>(dist, r));
+            }
+            near.Sort((a, b) => a.Key.CompareTo(b.Key));
+            int k = 0;
+            foreach (var kv in near)
+            {
+                if (k >= 40) break;
+                if (done.Add(kv.Value.GetInstanceID())) { sb.Append("  (").Append(kv.Key.ToString("0.00")).Append(" m) ").Append(ObjPath(kv.Value.transform.root)).Append("\r\n"); Describe(sb, kv.Value); k++; }
             }
 
             sb.Append("\r\n=== CREATURES WITHIN 20 m (every texture each one uses)\r\n");
