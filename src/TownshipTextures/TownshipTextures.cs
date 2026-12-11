@@ -20,7 +20,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.4.0", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.4.1", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -1384,6 +1384,21 @@ namespace TownshipTextures
                 if (r == null || !r.enabled || k >= 25) continue;
                 if ((r.bounds.ClosestPoint(eye) - eye).sqrMagnitude > 1.3f * 1.3f) continue;
                 if (done.Add(r.GetInstanceID())) { Describe(sb, r); k++; }
+            }
+
+            sb.Append("\r\n=== CREATURES WITHIN 20 m (every texture each one uses)\r\n");
+            var roots = new HashSet<Transform>();
+            foreach (var a in UnityEngine.Object.FindObjectsOfType<Animator>())
+            {
+                if (a == null) continue;
+                Transform root = a.transform.root;
+                string rn = root.name.ToLowerInvariant();
+                if (rn.Contains("player") || (root.position - eye).sqrMagnitude > 20f * 20f || !roots.Add(root)) continue;
+                if (root.GetComponentsInChildren<Renderer>().Length == 0) continue;
+                sb.Append("--- ").Append(root.name).Append("  (").Append(((root.position - eye).magnitude).ToString("0.0")).Append(" m)\r\n");
+                int n = 0;
+                foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+                    if (r != null && n++ < 30 && done.Add(r.GetInstanceID())) Describe(sb, r);
             }
 
             sb.Append("\r\n=== LOADED MATERIALS THAT LOOK LIKE GROUND / WORLD (name or shader)\r\n");
