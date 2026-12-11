@@ -1,6 +1,6 @@
 # Griffin's ATT Mod Pack
 
-Four MelonLoader mods for **A Township Tale** (PC VR), packed for Griffin's server. Everything here runs on your own PC only: it changes how the game looks and runs for you, not the server or other players.
+Seven MelonLoader mods for **A Township Tale** (PC VR), packed for Griffin's server.
 
 | Mod | What it does | Keys |
 | --- | --- | --- |
@@ -8,6 +8,11 @@ Four MelonLoader mods for **A Township Tale** (PC VR), packed for Griffin's serv
 | **Township Glow** | Better lighting: bloom, colour grading, ambient occlusion and softer sun shadows. | **F7** on/off · **F8** strength |
 | **Township Tuner** | Performance presets for smoother frame rates. | **F11** next preset |
 | **Holiday Hats** | Gives creatures the game's own Christmas hat. | **PageDown** on/off |
+| **Hearthscreen** 0.4.0 | An in-game TV that shows a web page. Everyone on the server sees the same page. | |
+| **Emberwyrm** 0.4.8 | A hostile fire dragon that guards its lair and attacks players it can see. | |
+| **Township Armory** 0.2.1 | Guns you craft at the workbench, in stages. | |
+
+Textures, Glow, Tuner and Holiday Hats only change your own game. Hearthscreen, Emberwyrm and Township Armory are multiplayer mods: the server needs them too, and every player needs the same version.
 
 ## Get it (players)
 
@@ -24,7 +29,7 @@ Township Textures starts with no packs. Put packs in `A Township Tale\UserData\T
 
 ## Build
 
-Each mod is one C# file in `src`. Build it against the game's `A Township Tale_Data\Managed` DLLs and `MelonLoader\net35\MelonLoader.dll` (net35, Unity 2020.3).
+Township Textures, Glow, Tuner and Holiday Hats are one C# file each in `src`. Build it against the game's `A Township Tale_Data\Managed` DLLs and `MelonLoader\net35\MelonLoader.dll` (net35, Unity 2020.3).
 
 ## Server pack links
 
@@ -35,4 +40,14 @@ https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipText
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipGlow.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipTuner.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/HolidayHats.dll
+https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/Hearthscreen.dll
+https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/Emberwyrm.dll
+https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipArmory.dll
 ```
+
+## Credits
+
+- **Emberwyrm**: the dragon model is "fire dragon" by [chengzijieczj](https://sketchfab.com/chengzijieczj) ([Sketchfab](https://sketchfab.com/3d-models/fire-dragon-cf745691e2734c94b7f416232c3d6955)), licensed [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). Simplified, repainted in ATT's style and animated in code.
+- **Township Armory**: 39 of the guns use "Low poly Colored Liberator gun pack" by blaze71643 ([Sketchfab](https://sketchfab.com/3d-models/low-poly-colored-liberator-gun-pack-7cb8f0f9f3834d4fa071ce9b9070b055)), licensed [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). Scaled, re-oriented, split into workbench stages and renamed. Five guns are original.
+
+Full credit files are in [`credits`](credits).

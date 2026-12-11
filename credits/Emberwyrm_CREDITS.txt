@@ -1,0 +1,11 @@
+Emberwyrm - a hostile fire dragon for A Township Tale
+
+The dragon's 3D model is "fire dragon" by chengzijieczj
+https://sketchfab.com/3d-models/fire-dragon-cf745691e2734c94b7f416232c3d6955
+Author: https://sketchfab.com/chengzijieczj
+Licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+Changes: simplified to about 59,000 smoothly shaded triangles and repainted with a hand-made
+scaled texture and palette in the style of A Township Tale, converted for Unity, and given new
+animation and behaviour in code.
+
+Keep this file with the mod if you share it.

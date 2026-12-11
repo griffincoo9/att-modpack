@@ -1,0 +1,10 @@
+Township Armory - credits
+
+39 of the guns use "Low poly Colored Liberator gun pack" by blaze71643
+https://sketchfab.com/3d-models/low-poly-colored-liberator-gun-pack-7cb8f0f9f3834d4fa071ce9b9070b055
+Licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/).
+Changes: scaled to real size, re-oriented, split into workbench stages, and given
+in-game names without manufacturer brands. Ammo, attachments and melee models were not used.
+
+The Sidekick Pistol, Hornet SMG, Ranger Carbine, Thunderbox Shotgun and Longwatch Rifle
+are original models made for this mod.
