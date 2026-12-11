@@ -20,7 +20,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.6.0", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.7.0", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -1287,8 +1287,6 @@ namespace TownshipTextures
                     local.size = new Vector3(Mathf.Abs(local.size.x), Mathf.Abs(local.size.y), Mathf.Abs(local.size.z));
                     var mesh = Fitted(rule, local, rule.file + "|object|" + local.size.ToString("F3"));
                     if (mesh == null) { UnityEngine.Object.Destroy(go); continue; }
-                    go.AddComponent<MeshFilter>().sharedMesh = mesh;
-                    var mr = go.AddComponent<MeshRenderer>();
                     var baseMat = all[0].sharedMaterial;
                     var mat = baseMat != null ? new Material(baseMat) : new Material(Shader.Find("Standard"));
                     if (rule.picture != null)
@@ -1297,12 +1295,87 @@ namespace TownshipTextures
                         if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", tex);
                         if (mat.HasProperty("_Color")) mat.SetColor("_Color", Color.white);
                     }
-                    mr.sharedMaterial = mat;
+                    if (!SkinToSkeleton(owner, go, mesh, mat, rule))
+                    {
+                        go.AddComponent<MeshFilter>().sharedMesh = mesh;      // no skeleton: a still model that follows the object
+                        go.AddComponent<MeshRenderer>().sharedMaterial = mat;
+                    }
                     foreach (var rr in all) { rr.enabled = false; modelHidden.Add(rr); }
                     modelStandIns[owner] = go;
                     LoggerInstance.Msg("Township Textures: drew " + Path.GetFileName(rule.file) + " in place of " + owner.name);
                 }
             }
+        }
+
+        // ---------------- auto-rig: make a pack model move with the creature's own animations ----------------
+        // Finds the creature's skeleton (the bones its animations move), and ties every point of the new model to
+        // the nearest one or two bones, measured in the pose the creature is in right now.
+        static bool LooksLikeBone(Transform t)
+        {
+            string n = t.name.ToLowerInvariant();
+            return n.EndsWith("_jnt") || n.Contains("_jnt_") || n.Contains("joint") || n.Contains("bone") || n.StartsWith("bip") || n.Contains("mixamorig");
+        }
+
+        bool SkinToSkeleton(Transform owner, GameObject go, Mesh fitted, Material mat, ModelRule rule)
+        {
+            var bones = new List<Transform>();
+            var seen = new HashSet<Transform>();
+            foreach (var smr in owner.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                if (smr != null && smr.bones != null) foreach (var b in smr.bones) if (b != null && seen.Add(b)) bones.Add(b);
+            foreach (var t in owner.GetComponentsInChildren<Transform>(true))
+                if (LooksLikeBone(t) && seen.Add(t)) bones.Add(t);
+            if (bones.Count < 2) { LoggerInstance.Msg("Township Textures: no skeleton found in " + owner.name + " - the model won't animate"); return false; }
+
+            // each bone is a short line from itself to the middle of its child bones
+            int nb = bones.Count;
+            var a = new Vector3[nb]; var bEnd = new Vector3[nb];
+            for (int i = 0; i < nb; i++)
+            {
+                a[i] = bones[i].position;
+                Vector3 sum = Vector3.zero; int kids = 0;
+                for (int c = 0; c < bones[i].childCount; c++) { var ch = bones[i].GetChild(c); if (seen.Contains(ch)) { sum += ch.position; kids++; } }
+                bEnd[i] = kids > 0 ? sum / kids : a[i];
+            }
+
+            var mesh = UnityEngine.Object.Instantiate(fitted);       // this creature's own copy (weights depend on its pose)
+            mesh.name = fitted.name + " (rigged)";
+            var verts = mesh.vertices;
+            var l2w = go.transform.localToWorldMatrix;
+            var weights = new BoneWeight[verts.Length];
+            for (int v = 0; v < verts.Length; v++)
+            {
+                Vector3 p = l2w.MultiplyPoint3x4(verts[v]);
+                int i0 = 0, i1 = 0; float d0 = float.MaxValue, d1 = float.MaxValue;
+                for (int i = 0; i < nb; i++)
+                {
+                    Vector3 ab = bEnd[i] - a[i];
+                    float len2 = ab.sqrMagnitude;
+                    float tt = len2 > 1e-8f ? Mathf.Clamp01(Vector3.Dot(p - a[i], ab) / len2) : 0f;
+                    float d = (p - (a[i] + ab * tt)).sqrMagnitude;
+                    if (d < d0) { d1 = d0; i1 = i0; d0 = d; i0 = i; }
+                    else if (d < d1) { d1 = d; i1 = i; }
+                }
+                float w0 = 1f / (Mathf.Sqrt(d0) + 0.02f), w1 = 1f / (Mathf.Sqrt(d1) + 0.02f);
+                w0 *= w0 * w0; w1 *= w1 * w1;
+                float sw = w0 + w1;
+                weights[v] = new BoneWeight { boneIndex0 = i0, weight0 = w0 / sw, boneIndex1 = i1, weight1 = w1 / sw };
+            }
+            var bind = new Matrix4x4[nb];
+            for (int i = 0; i < nb; i++) bind[i] = bones[i].worldToLocalMatrix * l2w;
+            mesh.boneWeights = weights;
+            mesh.bindposes = bind;
+
+            var smrNew = go.AddComponent<SkinnedMeshRenderer>();
+            smrNew.sharedMesh = mesh;
+            smrNew.bones = bones.ToArray();
+            smrNew.rootBone = bones[0];
+            smrNew.sharedMaterial = mat;
+            smrNew.updateWhenOffscreen = true;
+            fittedMeshes[fitted.name + "|rig|" + go.GetInstanceID()] = mesh;    // freed with the others
+            var names = new StringBuilder();
+            for (int i = 0; i < Mathf.Min(nb, 40); i++) names.Append(i == 0 ? "" : ", ").Append(bones[i].name);
+            LoggerInstance.Msg("Township Textures: rigged " + Path.GetFileName(rule.file) + " to " + nb + " bones of " + owner.name + ": " + names);
+            return true;
         }
 
         void RestoreModels()
