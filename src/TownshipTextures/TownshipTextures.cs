@@ -20,7 +20,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.4.3", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.5.0", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -131,6 +131,7 @@ namespace TownshipTextures
         {
             index.Clear();
             barSpecs.Clear();
+            objRules.Clear();
             var packs = new List<string>();
             if (!string.IsNullOrEmpty(ActivePacks.Value.Trim()))
             {
@@ -168,6 +169,7 @@ namespace TownshipTextures
                     if (ext == ".png" || ext == ".jpg" || ext == ".jpeg") images.Add(f);
                 }
                 ReadBarFiles(pack);
+                ReadObjectRules(pack);
                 foreach (var f in images) simple += AddSimple(f);                  // simple / Minecraft names first...
                 foreach (var f in images)                                          // ...then exact ATT names win
                 {
@@ -586,7 +588,7 @@ namespace TownshipTextures
             while (true)
             {
                 int gen = generation;
-                if (Enabled.Value && index.Count > 0)
+                if (Enabled.Value && (index.Count > 0 || objRules.Count > 0))
                 {
                     int replaced = 0, work = 0;
                     Material[] mats = null;
@@ -626,6 +628,7 @@ namespace TownshipTextures
                     }
                     if (gen == generation) replaced += ScanTerrain();
                     if (gen == generation) ApplyBars();
+                    if (gen == generation) { try { ApplyObjectRules(); } catch (Exception e) { LoggerInstance.Warning("Township Textures: objects.txt - " + e.GetBaseException().Message); } }
                     // per-object texture overrides (MaterialPropertyBlocks) win over the material, so swap those too
                     Renderer[] rends = null;
                     try { rends = UnityEngine.Object.FindObjectsOfType<Renderer>(); } catch { }
@@ -971,8 +974,114 @@ namespace TownshipTextures
 
         void RestoreBars()
         {
+            RestoreObjects();
             foreach (var o in barOrig) if (o.mat != null) { try { o.mat.SetColor(o.prop, o.col); } catch { } }
             barOrig.Clear(); barTouched.Clear();
+        }
+
+        // ---------------- object rules (objects.txt) ----------------
+        // Some things have no texture, only a flat colour (the Gotera core's glowing bulb). A pack can give
+        // them one, matched by object name so other objects sharing the material are left alone:
+        //   objects.txt   lines like   Gotera Seedling Orb | Wyrm_eyes_m | gotera_core.png
+        //   (object name, or part of it | material name | picture in the pack). Glowing materials glow with the picture.
+        struct ObjRule { public string obj, mat, file; }
+        struct ObjOrig { public Material mat; public string prop; public Texture tex; public Color col; public bool isColor; }
+        readonly List<ObjRule> objRules = new List<ObjRule>();
+        readonly Dictionary<string, Texture2D> objTex = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
+        readonly List<ObjOrig> objOrig = new List<ObjOrig>();
+        readonly HashSet<int> objTouched = new HashSet<int>();
+
+        void ReadObjectRules(string pack)
+        {
+            foreach (var txt in Directory.GetFiles(pack, "objects.txt", SearchOption.AllDirectories))
+                foreach (var raw in File.ReadAllLines(txt))
+                {
+                    string line = raw.Trim();
+                    if (line.Length == 0 || line.StartsWith("#")) continue;
+                    var parts = line.Split('|');
+                    if (parts.Length < 3) continue;
+                    string file = Path.Combine(Path.GetDirectoryName(txt), parts[2].Trim());
+                    if (!File.Exists(file)) { LoggerInstance.Warning("Township Textures: objects.txt picture not found: " + file); continue; }
+                    objRules.Add(new ObjRule { obj = parts[0].Trim(), mat = parts[1].Trim(), file = file });
+                    LoggerInstance.Msg("Township Textures: pack '" + Path.GetFileName(pack) + "' gives '" + parts[0].Trim() + "' (" + parts[1].Trim() + ") the picture " + parts[2].Trim());
+                }
+        }
+
+        static string BaseMatName(Material m) { return m == null ? "" : m.name.Replace(" (Instance)", "").Trim(); }
+
+        static bool HasAncestorNamed(Transform t, string part)
+        {
+            for (var p = t; p != null; p = p.parent)
+                if (p.name.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return false;
+        }
+
+        Texture2D RuleTexture(string file)
+        {
+            Texture2D t;
+            if (objTex.TryGetValue(file, out t) && t != null) return t;
+            t = new Texture2D(2, 2, TextureFormat.RGBA32, true);
+            ImageConversion.LoadImage(t, File.ReadAllBytes(file), false);
+            t.name = Path.GetFileNameWithoutExtension(file);
+            t.wrapMode = TextureWrapMode.Repeat;
+            t.anisoLevel = 4;
+            ourTextures.Add(t.GetInstanceID());
+            objTex[file] = t;
+            return t;
+        }
+
+        void Remember(Material m, string prop, bool isColor)
+        {
+            if (!m.HasProperty(prop)) return;
+            objOrig.Add(isColor ? new ObjOrig { mat = m, prop = prop, col = m.GetColor(prop), isColor = true }
+                                : new ObjOrig { mat = m, prop = prop, tex = m.GetTexture(prop) });
+        }
+
+        void ApplyObjectRules()
+        {
+            if (objRules.Count == 0) return;
+            foreach (var r in UnityEngine.Object.FindObjectsOfType<Renderer>())
+            {
+                if (r == null) continue;
+                foreach (var rule in objRules)
+                {
+                    if (!HasAncestorNamed(r.transform, rule.obj)) continue;
+                    bool any = false;
+                    foreach (var sm in r.sharedMaterials) if (string.Equals(BaseMatName(sm), rule.mat, StringComparison.OrdinalIgnoreCase)) { any = true; break; }
+                    if (!any) continue;
+                    foreach (var m in r.materials)            // this object's own copies, so other objects keep theirs
+                    {
+                        if (m == null || !string.Equals(BaseMatName(m), rule.mat, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!objTouched.Add(m.GetInstanceID())) continue;
+                        var tex = RuleTexture(rule.file);
+                        Remember(m, "_MainTex", false); Remember(m, "_Color", true);
+                        Remember(m, "_EmissionMap", false); Remember(m, "_EmissionColor", true);
+                        if (m.HasProperty("_MainTex")) m.SetTexture("_MainTex", tex);
+                        if (m.HasProperty("_Color")) m.SetColor("_Color", Color.white);
+                        if (m.HasProperty("_EmissionColor"))
+                        {
+                            Color e = m.GetColor("_EmissionColor");
+                            float glow = Mathf.Max(e.r, e.g, e.b);
+                            if (glow > 0.01f && m.HasProperty("_EmissionMap"))
+                            {
+                                m.SetTexture("_EmissionMap", tex);
+                                m.SetColor("_EmissionColor", new Color(glow, glow, glow, 1));
+                                m.EnableKeyword("_EMISSION");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        void RestoreObjects()
+        {
+            foreach (var o in objOrig)
+            {
+                if (o.mat == null) continue;
+                try { if (o.isColor) o.mat.SetColor(o.prop, o.col); else o.mat.SetTexture(o.prop, o.tex); } catch { }
+            }
+            objOrig.Clear(); objTouched.Clear();
         }
 
         // ---------------- watching the TexturePacks folder ----------------
