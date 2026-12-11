@@ -9,3 +9,6 @@ __pycache__/
 *.png
 *.zip
 _Dump/
+
+# the mod pack itself
+!mods/*.dll
