@@ -20,7 +20,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.7.0", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.7.1", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -1287,8 +1287,19 @@ namespace TownshipTextures
                     local.size = new Vector3(Mathf.Abs(local.size.x), Mathf.Abs(local.size.y), Mathf.Abs(local.size.z));
                     var mesh = Fitted(rule, local, rule.file + "|object|" + local.size.ToString("F3"));
                     if (mesh == null) { UnityEngine.Object.Destroy(go); continue; }
-                    var baseMat = all[0].sharedMaterial;
+                    // copy the material of the object's biggest part (its body), not whatever came first (often glowing eyes)
+                    Renderer biggest = all[0]; float bigVol = -1;
+                    foreach (var rr in all)
+                    {
+                        var sz = rr.bounds.size; float vol = sz.x * sz.y * sz.z;
+                        if (vol > bigVol && rr.sharedMaterial != null) { bigVol = vol; biggest = rr; }
+                    }
+                    var baseMat = biggest.sharedMaterial;
                     var mat = baseMat != null ? new Material(baseMat) : new Material(Shader.Find("Standard"));
+                    if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.black);
+                    if (mat.HasProperty("_EmissionMap")) mat.SetTexture("_EmissionMap", null);
+                    mat.DisableKeyword("_EMISSION");
+                    LoggerInstance.Msg("Township Textures: new model uses " + BaseMatName(baseMat) + " (" + (baseMat != null ? baseMat.shader.name : "Standard") + ") from " + biggest.name);
                     if (rule.picture != null)
                     {
                         var tex = RuleTexture(rule.picture);
