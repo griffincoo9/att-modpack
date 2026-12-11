@@ -20,7 +20,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.5.1", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.6.0", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -132,6 +132,7 @@ namespace TownshipTextures
             index.Clear();
             barSpecs.Clear();
             objRules.Clear();
+            modelRules.Clear();
             var packs = new List<string>();
             if (!string.IsNullOrEmpty(ActivePacks.Value.Trim()))
             {
@@ -170,6 +171,7 @@ namespace TownshipTextures
                 }
                 ReadBarFiles(pack);
                 ReadObjectRules(pack);
+                ReadModelRules(pack);
                 foreach (var f in images) simple += AddSimple(f);                  // simple / Minecraft names first...
                 foreach (var f in images)                                          // ...then exact ATT names win
                 {
@@ -588,7 +590,7 @@ namespace TownshipTextures
             while (true)
             {
                 int gen = generation;
-                if (Enabled.Value && (index.Count > 0 || objRules.Count > 0))
+                if (Enabled.Value && (index.Count > 0 || objRules.Count > 0 || modelRules.Count > 0))
                 {
                     int replaced = 0, work = 0;
                     Material[] mats = null;
@@ -628,6 +630,7 @@ namespace TownshipTextures
                     }
                     if (gen == generation) replaced += ScanTerrain();
                     if (gen == generation) ApplyBars();
+                    if (gen == generation) { try { ApplyModelRules(); } catch (Exception e) { LoggerInstance.Warning("Township Textures: models.txt - " + e.GetBaseException().Message); } }
                     if (gen == generation) { try { ApplyObjectRules(); } catch (Exception e) { LoggerInstance.Warning("Township Textures: objects.txt - " + e.GetBaseException().Message); } }
                     // per-object texture overrides (MaterialPropertyBlocks) win over the material, so swap those too
                     Renderer[] rends = null;
@@ -1121,6 +1124,198 @@ namespace TownshipTextures
             objOrig.Clear(); objTouched.Clear();
             foreach (var kv in meshOrig) if (kv.Key != null) { try { kv.Key.sharedMesh = kv.Value; } catch { } }
             meshOrig.Clear();
+            RestoreModels();
+        }
+
+        // ---------------- model rules (models.txt) ----------------
+        // A pack can swap game models for .obj files (Blender, Blockbench and most 3D tools export them):
+        //   models.txt   lines like
+        //     mesh: pickaxe_head | diamond_pickaxe.obj | diamond_pickaxe.png | 1.0 | 0,90,0
+        //     object: Gotera Seedling Orb | orb.obj | orb.png
+        //   mesh:   every model whose name starts with this (End report shows "model ..." names) is swapped
+        //   object: the whole object whose name contains this is hidden and the new model drawn in its place
+        //   then the .obj file, an optional picture, an optional size (1 = same size as the original, the
+        //   default) and an optional turn in degrees "x,y,z". Only the look changes: collisions and grabbing stay.
+        class ModelRule { public bool whole; public string target, file, picture; public float size = 1f; public Vector3 turn; }
+        readonly List<ModelRule> modelRules = new List<ModelRule>();
+        readonly Dictionary<string, ObjModel> objFiles = new Dictionary<string, ObjModel>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, Mesh> fittedMeshes = new Dictionary<string, Mesh>();
+        readonly List<KeyValuePair<MeshFilter, Mesh>> modelMeshOrig = new List<KeyValuePair<MeshFilter, Mesh>>();
+        readonly HashSet<int> modelTouched = new HashSet<int>();
+        readonly Dictionary<Transform, GameObject> modelStandIns = new Dictionary<Transform, GameObject>();
+        readonly List<Renderer> modelHidden = new List<Renderer>();
+
+        void ReadModelRules(string pack)
+        {
+            foreach (var txt in Directory.GetFiles(pack, "models.txt", SearchOption.AllDirectories))
+                foreach (var raw in File.ReadAllLines(txt))
+                {
+                    string line = raw.Trim();
+                    if (line.Length == 0 || line.StartsWith("#")) continue;
+                    var parts = line.Split('|');
+                    if (parts.Length < 2) continue;
+                    string head = parts[0].Trim();
+                    var rule = new ModelRule();
+                    if (head.StartsWith("object:", StringComparison.OrdinalIgnoreCase)) { rule.whole = true; head = head.Substring(7); }
+                    else if (head.StartsWith("mesh:", StringComparison.OrdinalIgnoreCase)) head = head.Substring(5);
+                    else if (head.StartsWith("model:", StringComparison.OrdinalIgnoreCase)) head = head.Substring(6);
+                    rule.target = head.Trim();
+                    string folder = Path.GetDirectoryName(txt);
+                    rule.file = Path.Combine(folder, parts[1].Trim());
+                    if (!File.Exists(rule.file)) { LoggerInstance.Warning("Township Textures: models.txt model not found: " + rule.file); continue; }
+                    if (parts.Length > 2 && parts[2].Trim().Length > 0)
+                    {
+                        rule.picture = Path.Combine(folder, parts[2].Trim());
+                        if (!File.Exists(rule.picture)) { LoggerInstance.Warning("Township Textures: models.txt picture not found: " + rule.picture); rule.picture = null; }
+                    }
+                    float sz;
+                    if (parts.Length > 3 && float.TryParse(parts[3].Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out sz) && sz > 0) rule.size = sz;
+                    if (parts.Length > 4)
+                    {
+                        var a = parts[4].Split(',');
+                        float x = 0, y = 0, z = 0;
+                        if (a.Length == 3 && float.TryParse(a[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out x)
+                            && float.TryParse(a[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y)
+                            && float.TryParse(a[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out z)) rule.turn = new Vector3(x, y, z);
+                    }
+                    if (rule.target.Length == 0) continue;
+                    modelRules.Add(rule);
+                    LoggerInstance.Msg("Township Textures: pack '" + Path.GetFileName(pack) + "' swaps " + (rule.whole ? "object '" : "model '") + rule.target + "' for " + Path.GetFileName(rule.file));
+                }
+        }
+
+        ObjModel LoadObj(string file)
+        {
+            ObjModel m;
+            if (objFiles.TryGetValue(file, out m)) return m;
+            m = ObjModel.Parse(File.ReadAllLines(file));
+            objFiles[file] = m;
+            LoggerInstance.Msg("Township Textures: read " + Path.GetFileName(file) + " - " + m.positions.Count + " points, " + (m.indices.Count / 3) + " triangles");
+            return m;
+        }
+
+        // The new model, turned, then sized and centred to sit where the old one was.
+        Mesh Fitted(ModelRule rule, Bounds target, string key)
+        {
+            Mesh mesh;
+            if (fittedMeshes.TryGetValue(key, out mesh) && mesh != null) return mesh;
+            var obj = LoadObj(rule.file);
+            if (obj.positions.Count == 0) return null;
+            var q = Quaternion.Euler(rule.turn);
+            var pts = new Vector3[obj.positions.Count];
+            Bounds b = new Bounds(q * obj.positions[0], Vector3.zero);
+            for (int i = 0; i < pts.Length; i++) { pts[i] = q * obj.positions[i]; b.Encapsulate(pts[i]); }
+            float big = Mathf.Max(b.size.x, b.size.y, b.size.z);
+            float want = Mathf.Max(target.size.x, target.size.y, target.size.z);
+            float k = big > 1e-6f ? want / big * rule.size : 1f;
+            for (int i = 0; i < pts.Length; i++) pts[i] = (pts[i] - b.center) * k + target.center;
+            mesh = new Mesh { name = Path.GetFileNameWithoutExtension(rule.file) + " (pack model)" };
+            if (pts.Length > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            mesh.vertices = pts;
+            if (obj.uvs.Count == pts.Length) mesh.uv = obj.uvs.ToArray();
+            mesh.triangles = obj.indices.ToArray();
+            if (obj.normals.Count == pts.Length) { var n = new Vector3[pts.Length]; for (int i = 0; i < n.Length; i++) n[i] = q * obj.normals[i]; mesh.normals = n; }
+            else mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            try { mesh.RecalculateTangents(); } catch { }
+            fittedMeshes[key] = mesh;
+            return mesh;
+        }
+
+        void PaintWithPicture(Renderer r, ModelRule rule)
+        {
+            if (rule.picture == null) return;
+            var tex = RuleTexture(rule.picture);
+            foreach (var m in r.materials)
+            {
+                if (m == null || !objTouched.Add(m.GetInstanceID())) continue;
+                Remember(m, "_MainTex", false); Remember(m, "_Color", true);
+                if (m.HasProperty("_MainTex")) m.SetTexture("_MainTex", tex);
+                if (m.HasProperty("_Color")) m.SetColor("_Color", Color.white);
+            }
+        }
+
+        void ApplyModelRules()
+        {
+            if (modelRules.Count == 0) return;
+            // keep hidden originals hidden (the game can switch them back on)
+            foreach (var h in modelHidden) if (h != null && h.enabled) h.enabled = false;
+            foreach (var mf in UnityEngine.Object.FindObjectsOfType<MeshFilter>())
+            {
+                if (mf == null || mf.sharedMesh == null || modelTouched.Contains(mf.GetInstanceID())) continue;
+                string meshName = mf.sharedMesh.name.Replace(" Instance", "").Trim();
+                foreach (var rule in modelRules)
+                {
+                    if (rule.whole || !meshName.StartsWith(rule.target, StringComparison.OrdinalIgnoreCase)) continue;
+                    var mesh = Fitted(rule, mf.sharedMesh.bounds, rule.file + "|" + rule.target + "|" + mf.sharedMesh.GetInstanceID());
+                    if (mesh == null) break;
+                    modelTouched.Add(mf.GetInstanceID());
+                    modelMeshOrig.Add(new KeyValuePair<MeshFilter, Mesh>(mf, mf.sharedMesh));
+                    mf.sharedMesh = mesh;
+                    var r = mf.GetComponent<Renderer>();
+                    if (r != null) PaintWithPicture(r, rule);
+                    break;
+                }
+            }
+            bool wholeRules = false;
+            foreach (var rule in modelRules) if (rule.whole) { wholeRules = true; break; }
+            if (!wholeRules) return;
+            foreach (var r in UnityEngine.Object.FindObjectsOfType<Renderer>())
+            {
+                if (r == null || r is ParticleSystemRenderer) continue;
+                foreach (var rule in modelRules)
+                {
+                    if (!rule.whole) continue;
+                    Transform owner = null;
+                    for (var p = r.transform; p != null; p = p.parent)
+                        if (p.name.IndexOf(rule.target, StringComparison.OrdinalIgnoreCase) >= 0) owner = p;   // the outermost match
+                    if (owner == null || modelStandIns.ContainsKey(owner)) continue;
+                    // measure the whole object, hide it, and draw the new model in its place
+                    var all = new List<Renderer>();
+                    foreach (var rr in owner.GetComponentsInChildren<Renderer>()) if (rr != null && rr.enabled && !(rr is ParticleSystemRenderer)) all.Add(rr);
+                    if (all.Count == 0) continue;
+                    Bounds wb = all[0].bounds;
+                    foreach (var rr in all) wb.Encapsulate(rr.bounds);
+                    var go = new GameObject("Pack Model - " + Path.GetFileNameWithoutExtension(rule.file));
+                    go.transform.SetParent(owner, false);
+                    go.transform.position = wb.center;
+                    go.transform.rotation = owner.rotation;
+                    Vector3 ls = owner.lossyScale;
+                    go.transform.localScale = new Vector3(1f / Mathf.Max(Mathf.Abs(ls.x), 1e-4f), 1f / Mathf.Max(Mathf.Abs(ls.y), 1e-4f), 1f / Mathf.Max(Mathf.Abs(ls.z), 1e-4f));
+                    go.layer = all[0].gameObject.layer;
+                    Bounds local = new Bounds(Vector3.zero, Quaternion.Inverse(owner.rotation) * wb.size);
+                    local.size = new Vector3(Mathf.Abs(local.size.x), Mathf.Abs(local.size.y), Mathf.Abs(local.size.z));
+                    var mesh = Fitted(rule, local, rule.file + "|object|" + local.size.ToString("F3"));
+                    if (mesh == null) { UnityEngine.Object.Destroy(go); continue; }
+                    go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                    var mr = go.AddComponent<MeshRenderer>();
+                    var baseMat = all[0].sharedMaterial;
+                    var mat = baseMat != null ? new Material(baseMat) : new Material(Shader.Find("Standard"));
+                    if (rule.picture != null)
+                    {
+                        var tex = RuleTexture(rule.picture);
+                        if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", tex);
+                        if (mat.HasProperty("_Color")) mat.SetColor("_Color", Color.white);
+                    }
+                    mr.sharedMaterial = mat;
+                    foreach (var rr in all) { rr.enabled = false; modelHidden.Add(rr); }
+                    modelStandIns[owner] = go;
+                    LoggerInstance.Msg("Township Textures: drew " + Path.GetFileName(rule.file) + " in place of " + owner.name);
+                }
+            }
+        }
+
+        void RestoreModels()
+        {
+            foreach (var kv in modelMeshOrig) if (kv.Key != null) { try { kv.Key.sharedMesh = kv.Value; } catch { } }
+            modelMeshOrig.Clear(); modelTouched.Clear();
+            foreach (var h in modelHidden) if (h != null) { try { h.enabled = true; } catch { } }
+            modelHidden.Clear();
+            foreach (var go in modelStandIns.Values) if (go != null) UnityEngine.Object.Destroy(go);
+            modelStandIns.Clear();
+            foreach (var m in fittedMeshes.Values) if (m != null) UnityEngine.Object.Destroy(m);
+            fittedMeshes.Clear();
+            objFiles.Clear();
         }
 
         // ---------------- watching the TexturePacks folder ----------------
@@ -1636,6 +1831,10 @@ namespace TownshipTextures
         void Describe(StringBuilder sb, Renderer r)
         {
             sb.Append("  Renderer ").Append(ObjPath(r.transform)).Append(" (").Append(r.GetType().Name).Append(")").Append(r.HasPropertyBlock() ? " [has per-object overrides]" : "").Append("\r\n");
+            Mesh shownMesh = null;
+            var smr = r as SkinnedMeshRenderer;
+            if (smr != null) shownMesh = smr.sharedMesh; else { var mf0 = r.GetComponent<MeshFilter>(); if (mf0 != null) shownMesh = mf0.sharedMesh; }
+            if (shownMesh != null) sb.Append("    model ").Append(shownMesh.name).Append(smr != null ? "  (animated - replace it with an object: line)" : "").Append("\r\n");
             var mats = r.sharedMaterials;
             for (int i = 0; i < mats.Length; i++)
             {
@@ -1893,5 +2092,63 @@ namespace TownshipTextures
             }
             return k != UnityEngine.InputSystem.Key.None && kb[k].wasPressedThisFrame;
         }
+    }
+    // Reads Wavefront .obj files: points, picture coordinates, normals, faces of any size (split into triangles).
+    // Turned from the .obj right-handed layout into Unity's left-handed one.
+    public class ObjModel
+    {
+        public readonly List<Vector3> positions = new List<Vector3>();
+        public readonly List<Vector2> uvs = new List<Vector2>();
+        public readonly List<Vector3> normals = new List<Vector3>();
+        public readonly List<int> indices = new List<int>();
+
+        public static ObjModel Parse(string[] lines)
+        {
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            var fs = System.Globalization.NumberStyles.Float;
+            var v = new List<Vector3>(); var vt = new List<Vector2>(); var vn = new List<Vector3>();
+            var m = new ObjModel();
+            var map = new Dictionary<string, int>();
+            var face = new List<int>();
+            char[] sp = { ' ', '\t' };
+            foreach (var raw in lines)
+            {
+                string line = raw.Trim();
+                if (line.Length < 2 || line[0] == '#') continue;
+                var a = line.Split(sp, StringSplitOptions.RemoveEmptyEntries);
+                switch (a[0])
+                {
+                    case "v": if (a.Length >= 4) v.Add(new Vector3(-float.Parse(a[1], fs, ci), float.Parse(a[2], fs, ci), float.Parse(a[3], fs, ci))); break;
+                    case "vt": if (a.Length >= 3) vt.Add(new Vector2(float.Parse(a[1], fs, ci), float.Parse(a[2], fs, ci))); break;
+                    case "vn": if (a.Length >= 4) vn.Add(new Vector3(-float.Parse(a[1], fs, ci), float.Parse(a[2], fs, ci), float.Parse(a[3], fs, ci))); break;
+                    case "f":
+                        face.Clear();
+                        for (int i = 1; i < a.Length; i++)
+                        {
+                            int idx;
+                            if (!map.TryGetValue(a[i], out idx))
+                            {
+                                var c = a[i].Split('/');
+                                int pi = Fix(int.Parse(c[0], ci), v.Count);
+                                int ti = c.Length > 1 && c[1].Length > 0 ? Fix(int.Parse(c[1], ci), vt.Count) : -1;
+                                int ni = c.Length > 2 && c[2].Length > 0 ? Fix(int.Parse(c[2], ci), vn.Count) : -1;
+                                idx = m.positions.Count;
+                                m.positions.Add(v[pi]);
+                                if (ti >= 0 && ti < vt.Count) m.uvs.Add(vt[ti]);
+                                if (ni >= 0 && ni < vn.Count) m.normals.Add(vn[ni]);
+                                map[a[i]] = idx;
+                            }
+                            face.Add(idx);
+                        }
+                        for (int i = 1; i + 1 < face.Count; i++) { m.indices.Add(face[0]); m.indices.Add(face[i + 1]); m.indices.Add(face[i]); }  // reversed for Unity
+                        break;
+                }
+            }
+            if (m.uvs.Count != m.positions.Count) m.uvs.Clear();
+            if (m.normals.Count != m.positions.Count) m.normals.Clear();
+            return m;
+        }
+
+        static int Fix(int i, int count) { return i < 0 ? count + i : i - 1; }
     }
 }
