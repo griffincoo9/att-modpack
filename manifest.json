@@ -1,0 +1,40 @@
+{
+  "name": "Griffin's ATT Mod Pack",
+  "files": [
+    {
+      "filename": "TownshipTextures.dll",
+      "sha256": "E2A6C88D9C472150365FD7047CDFD1C40F12F1B4DA9484650566FECB2910D39C",
+      "url": "mods/TownshipTextures.dll"
+    },
+    {
+      "filename": "TownshipGlow.dll",
+      "sha256": "75C5EBB5ED0868A5EFFFC11AAD48C4526F02A9DF02E9DF00FC8111E22D5D37C2",
+      "url": "mods/TownshipGlow.dll"
+    },
+    {
+      "filename": "TownshipTuner.dll",
+      "sha256": "070093A78ECD6A9F46D36E859429F804793961D405D7A1462A7D8C357A1275AA",
+      "url": "mods/TownshipTuner.dll"
+    },
+    {
+      "filename": "HolidayHats.dll",
+      "sha256": "15A95961CC624273505D205A0FEEED79F3C969A8F88CD9BA6344DEA03F35314C",
+      "url": "mods/HolidayHats.dll"
+    },
+    {
+      "filename": "Hearthscreen.dll",
+      "sha256": "3ACD22A2CBC486BE2C2E8715D7C32F44A03BE6D6C9A740BE5CC0178FB837902B",
+      "url": "mods/Hearthscreen.dll"
+    },
+    {
+      "filename": "Emberwyrm.dll",
+      "sha256": "4A1BF35670ACDD2D120629515BEDE1BC54E73CD898A95879187865537DF88DFC",
+      "url": "mods/Emberwyrm.dll"
+    },
+    {
+      "filename": "TownshipArmory.dll",
+      "sha256": "9AC501FC111D737F7E85DFE354D91117CDBF89CD46B703BF689B53B822705089",
+      "url": "mods/TownshipArmory.dll"
+    }
+  ]
+}

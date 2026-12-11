@@ -18,7 +18,13 @@ Textures, Glow, Tuner and Holiday Hats only change your own game. Hearthscreen, 
 
 You need MelonLoader and [Cheetos Mod Manager](https://github.com/Cheeto35/CheetosModManager) in the Tavern launcher.
 
-1. In Mod Manager, open **Modpacks** and choose **Join a server's pack…**, then type the server's address. Or just join the server: Mod Manager asks to set the pack up.
+1. In Mod Manager, open **Modpacks** and add a pack from this link:
+
+   ```
+   https://raw.githubusercontent.com/griffincoo9/att-modpack/main/manifest.json
+   ```
+
+   Or choose **Join a server's pack…** and type the server's address, or just join the server: Mod Manager asks to set the pack up.
 2. Start the game. Mod Manager puts these mods in `Mods` only while you play on this server.
 
 Or install by hand: download the `.dll` files from the [`mods`](mods) folder and put them in `A Township Tale\Mods`.
@@ -32,6 +38,8 @@ Township Textures starts with no packs. Put packs in `A Township Tale\UserData\T
 Township Textures, Glow, Tuner and Holiday Hats are one C# file each in `src`. Build it against the game's `A Township Tale_Data\Managed` DLLs and `MelonLoader\net35\MelonLoader.dll` (net35, Unity 2020.3).
 
 ## Server pack links
+
+Updating a mod? Replace its file in `mods`, then run `python tools/make_manifest.py` so the one-link pack's checksums match.
 
 For the server launcher's **Server pack** tab (Mod Manager → Server pack → add a direct `.dll` link):
 
