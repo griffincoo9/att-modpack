@@ -20,7 +20,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.5.0", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.5.1", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -1049,6 +1049,7 @@ namespace TownshipTextures
                     bool any = false;
                     foreach (var sm in r.sharedMaterials) if (string.Equals(BaseMatName(sm), rule.mat, StringComparison.OrdinalIgnoreCase)) { any = true; break; }
                     if (!any) continue;
+                    bool appliedHere = false;
                     foreach (var m in r.materials)            // this object's own copies, so other objects keep theirs
                     {
                         if (m == null || !string.Equals(BaseMatName(m), rule.mat, StringComparison.OrdinalIgnoreCase)) continue;
@@ -1069,9 +1070,45 @@ namespace TownshipTextures
                                 m.EnableKeyword("_EMISSION");
                             }
                         }
+                        appliedHere = true;
                     }
+                    if (appliedHere) FixMapping(r, rule);
                 }
             }
+        }
+
+        // A flat-coloured model often has no texture mapping (every point maps to the same spot), so a picture
+        // would show as one colour. Give this object its own copy of the model, wrapped around it like a globe.
+        readonly List<KeyValuePair<MeshFilter, Mesh>> meshOrig = new List<KeyValuePair<MeshFilter, Mesh>>();
+        void FixMapping(Renderer r, ObjRule rule)
+        {
+            var mf = r.GetComponent<MeshFilter>();
+            Mesh mesh = mf != null ? mf.sharedMesh : null;
+            string where = ObjPath(r.transform);
+            if (mesh == null) { LoggerInstance.Msg("Township Textures: '" + rule.obj + "' " + where + " - no mesh filter (" + r.GetType().Name + ")"); return; }
+            if (!mesh.isReadable) { LoggerInstance.Msg("Township Textures: '" + rule.obj + "' " + where + " - model can't be read, picture uses its own mapping"); return; }
+            var uv = mesh.uv;
+            var verts = mesh.vertices;
+            float uMin = 1e9f, uMax = -1e9f, vMin = 1e9f, vMax = -1e9f;
+            foreach (var t in uv) { uMin = Mathf.Min(uMin, t.x); uMax = Mathf.Max(uMax, t.x); vMin = Mathf.Min(vMin, t.y); vMax = Mathf.Max(vMax, t.y); }
+            float area = uv.Length == 0 ? 0 : (uMax - uMin) * (vMax - vMin);
+            LoggerInstance.Msg("Township Textures: '" + rule.obj + "' " + where + " - model " + mesh.name + ", " + verts.Length + " points, mapping size " + area.ToString("0.0000"));
+            if (area > 0.02f) return;                           // it has a real mapping already
+            var copy = UnityEngine.Object.Instantiate(mesh);
+            copy.name = mesh.name + " (mapped)";
+            Vector3 c = mesh.bounds.center;
+            var nuv = new Vector2[verts.Length];
+            for (int i = 0; i < verts.Length; i++)
+            {
+                Vector3 d = (verts[i] - c);
+                if (d.sqrMagnitude < 1e-10f) d = Vector3.up;
+                d.Normalize();
+                nuv[i] = new Vector2((Mathf.Atan2(d.z, d.x) / (2 * Mathf.PI) + 0.5f) * 2f, (Mathf.Asin(Mathf.Clamp(d.y, -1f, 1f)) / Mathf.PI + 0.5f) * 1.5f);
+            }
+            copy.uv = nuv;
+            meshOrig.Add(new KeyValuePair<MeshFilter, Mesh>(mf, mesh));
+            mf.sharedMesh = copy;
+            LoggerInstance.Msg("Township Textures: gave '" + rule.obj + "' its own picture mapping");
         }
 
         void RestoreObjects()
@@ -1082,6 +1119,8 @@ namespace TownshipTextures
                 try { if (o.isColor) o.mat.SetColor(o.prop, o.col); else o.mat.SetTexture(o.prop, o.tex); } catch { }
             }
             objOrig.Clear(); objTouched.Clear();
+            foreach (var kv in meshOrig) if (kv.Key != null) { try { kv.Key.sharedMesh = kv.Value; } catch { } }
+            meshOrig.Clear();
         }
 
         // ---------------- watching the TexturePacks folder ----------------
