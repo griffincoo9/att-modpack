@@ -20,7 +20,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.7.1", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.8.0", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -133,6 +133,7 @@ namespace TownshipTextures
             barSpecs.Clear();
             objRules.Clear();
             modelRules.Clear();
+            mcItems.Clear();
             var packs = new List<string>();
             if (!string.IsNullOrEmpty(ActivePacks.Value.Trim()))
             {
@@ -421,7 +422,10 @@ namespace TownshipTextures
                     using (var fs = File.OpenRead(pack))
                     using (var zip = new ZipArchive(fs, ZipArchiveMode.Read))
                         foreach (var e in zip.Entries)
+                        {
                             AddBlock(blocks, e.FullName.Replace('\\', '/'), e.FullName);
+                            AddItem(pack, e.FullName.Replace('\\', '/'), e.FullName);
+                        }
                 }
                 else if (Directory.Exists(pack))
                 {
@@ -430,7 +434,10 @@ namespace TownshipTextures
                         if (d.Replace('\\', '/').ToLowerInvariant().Contains("assets/minecraft/textures")) { isMc = true; break; }
                     if (!isMc) return -1;
                     foreach (var f in Directory.GetFiles(pack, "*.png", SearchOption.AllDirectories))
+                    {
                         AddBlock(blocks, f.Replace('\\', '/'), f);
+                        AddItem(pack, f.Replace('\\', '/'), f);
+                    }
                 }
                 else return -1;
             }
@@ -590,7 +597,7 @@ namespace TownshipTextures
             while (true)
             {
                 int gen = generation;
-                if (Enabled.Value && (index.Count > 0 || objRules.Count > 0 || modelRules.Count > 0))
+                if (Enabled.Value && (index.Count > 0 || objRules.Count > 0 || modelRules.Count > 0 || mcItems.Count > 0))
                 {
                     int replaced = 0, work = 0;
                     Material[] mats = null;
@@ -630,6 +637,7 @@ namespace TownshipTextures
                     }
                     if (gen == generation) replaced += ScanTerrain();
                     if (gen == generation) ApplyBars();
+                    if (gen == generation) { try { ApplyMcTools(); } catch (Exception e) { LoggerInstance.Warning("Township Textures: Minecraft tools - " + e.GetBaseException().Message); } }
                     if (gen == generation) { try { ApplyModelRules(); } catch (Exception e) { LoggerInstance.Warning("Township Textures: models.txt - " + e.GetBaseException().Message); } }
                     if (gen == generation) { try { ApplyObjectRules(); } catch (Exception e) { LoggerInstance.Warning("Township Textures: objects.txt - " + e.GetBaseException().Message); } }
                     // per-object texture overrides (MaterialPropertyBlocks) win over the material, so swap those too
@@ -1125,6 +1133,7 @@ namespace TownshipTextures
             foreach (var kv in meshOrig) if (kv.Key != null) { try { kv.Key.sharedMesh = kv.Value; } catch { } }
             meshOrig.Clear();
             RestoreModels();
+            RestoreMcTools();
         }
 
         // ---------------- model rules (models.txt) ----------------
@@ -1316,6 +1325,257 @@ namespace TownshipTextures
                     LoggerInstance.Msg("Township Textures: drew " + Path.GetFileName(rule.file) + " in place of " + owner.name);
                 }
             }
+        }
+
+        // ---------------- Minecraft tools: pickaxes become the pack's 3D pixel pickaxe ----------------
+        // From any active Minecraft pack, textures/item/*_pickaxe.png is turned into a chunky 1-pixel-thick model
+        // (like Minecraft's held items) and drawn in place of ATT pickaxes, lined up along the handle.
+        readonly Dictionary<string, KeyValuePair<string, string>> mcItems = new Dictionary<string, KeyValuePair<string, string>>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, Mesh> mcItemMesh = new Dictionary<string, Mesh>();
+        readonly Dictionary<string, Texture2D> mcItemTex = new Dictionary<string, Texture2D>();
+        class ToolSwap { public Transform owner, head; public GameObject standIn; public List<Renderer> hidden = new List<Renderer>(); public string item; }
+        readonly Dictionary<Transform, ToolSwap> toolSwaps = new Dictionary<Transform, ToolSwap>();
+
+        void AddItem(string pack, string norm, string where)
+        {
+            string l = norm.ToLowerInvariant();
+            if (!l.EndsWith(".png")) return;
+            if (l.IndexOf("assets/minecraft/textures/item/", StringComparison.Ordinal) < 0 && l.IndexOf("assets/minecraft/textures/items/", StringComparison.Ordinal) < 0) return;
+            string name = Path.GetFileNameWithoutExtension(norm).ToLowerInvariant();
+            if (name.StartsWith("gold_")) name = "golden_" + name.Substring(5);            // old packs
+            if (name.StartsWith("wood_")) name = "wooden_" + name.Substring(5);
+            if (name.EndsWith("_pickaxe")) mcItems[name] = new KeyValuePair<string, string>(pack, where);
+        }
+
+        byte[] ReadPackFile(string pack, string where)
+        {
+            if (File.Exists(pack) && pack.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                using (var fs = File.OpenRead(pack))
+                using (var zip = new ZipArchive(fs, ZipArchiveMode.Read))
+                using (var st = zip.GetEntry(where).Open())
+                using (var ms = new MemoryStream()) { st.CopyTo(ms); return ms.ToArray(); }
+            }
+            return File.ReadAllBytes(where);
+        }
+
+        // Which Minecraft pickaxe fits this ATT one (by the metal in its names), falling back to whatever the pack has.
+        string PickTier(Transform head, Transform owner)
+        {
+            var names = new StringBuilder(head.name + " " + owner.name);
+            foreach (var r in head.GetComponentsInChildren<Renderer>()) foreach (var m in r.sharedMaterials) if (m != null) names.Append(' ').Append(m.name);
+            string n = names.ToString().ToLowerInvariant();
+            string want =
+                n.Contains("crystal") || n.Contains("mythril") ? "diamond_pickaxe" :
+                n.Contains("darksteel") || n.Contains("evinon") ? "netherite_pickaxe" :
+                n.Contains("gold") ? "golden_pickaxe" :
+                n.Contains("copper") || n.Contains("bronze") ? "copper_pickaxe" :
+                n.Contains("rusty") || n.Contains("stone") || n.Contains("flint") ? "stone_pickaxe" :
+                "iron_pickaxe";
+            if (mcItems.ContainsKey(want)) return want;
+            foreach (var alt in new[] { "iron_pickaxe", "copper_pickaxe", "stone_pickaxe", "diamond_pickaxe", "golden_pickaxe", "wooden_pickaxe", "netherite_pickaxe" })
+                if (mcItems.ContainsKey(alt)) return alt;
+            foreach (var k in mcItems.Keys) return k;
+            return null;
+        }
+
+        Texture2D McItemTexture(string item)
+        {
+            Texture2D t;
+            if (mcItemTex.TryGetValue(item, out t) && t != null) return t;
+            var src = mcItems[item];
+            t = new Texture2D(2, 2, TextureFormat.RGBA32, false, false);
+            ImageConversion.LoadImage(t, ReadPackFile(src.Key, src.Value), false);   // stays readable: the model is built from its pixels
+            t.filterMode = FilterMode.Point;
+            t.wrapMode = TextureWrapMode.Clamp;
+            t.name = item + " (Minecraft)";
+            ourTextures.Add(t.GetInstanceID());
+            mcItemTex[item] = t;
+            return t;
+        }
+
+        // A 1-pixel-thick block model of the picture: front, back and the edges of every solid pixel.
+        // Units: one pixel = 1, centred, x right, y up, z thickness.
+        Mesh McItemMesh(string item)
+        {
+            Mesh mesh;
+            if (mcItemMesh.TryGetValue(item, out mesh) && mesh != null) return mesh;
+            var tex = McItemTexture(item);
+            int w = tex.width, h = Mathf.Min(tex.height, tex.width);      // animated strips: first frame
+            var px = tex.GetPixels32();
+            int yOff = tex.height - h;
+            System.Func<int, int, bool> solid = (x, y) => x >= 0 && y >= 0 && x < w && y < h && px[(y + yOff) * tex.width + x].a > 127;
+            var verts = new List<Vector3>(); var uvs = new List<Vector2>(); var tris = new List<int>();
+            float cx = w / 2f, cy = h / 2f;
+            System.Action<Vector3, Vector3, Vector3, Vector3, Vector2> quad = (a, b, c, d, uv) =>
+            {
+                int i0 = verts.Count;
+                verts.Add(a); verts.Add(b); verts.Add(c); verts.Add(d);
+                uvs.Add(uv); uvs.Add(uv); uvs.Add(uv); uvs.Add(uv);
+                tris.Add(i0); tris.Add(i0 + 1); tris.Add(i0 + 2); tris.Add(i0); tris.Add(i0 + 2); tris.Add(i0 + 3);
+            };
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    if (!solid(x, y)) continue;
+                    float x0 = x - cx, x1 = x + 1 - cx, y0 = y - cy, y1 = y + 1 - cy, zf = 0.5f, zb = -0.5f;
+                    var uv = new Vector2((x + 0.5f) / tex.width, (y + yOff + 0.5f) / tex.height);
+                    quad(new Vector3(x0, y0, zb), new Vector3(x0, y1, zb), new Vector3(x1, y1, zb), new Vector3(x1, y0, zb), uv);   // faces -z
+                    quad(new Vector3(x1, y0, zf), new Vector3(x1, y1, zf), new Vector3(x0, y1, zf), new Vector3(x0, y0, zf), uv);   // faces +z
+                    if (!solid(x - 1, y)) quad(new Vector3(x0, y0, zf), new Vector3(x0, y1, zf), new Vector3(x0, y1, zb), new Vector3(x0, y0, zb), uv);
+                    if (!solid(x + 1, y)) quad(new Vector3(x1, y0, zb), new Vector3(x1, y1, zb), new Vector3(x1, y1, zf), new Vector3(x1, y0, zf), uv);
+                    if (!solid(x, y - 1)) quad(new Vector3(x0, y0, zb), new Vector3(x1, y0, zb), new Vector3(x1, y0, zf), new Vector3(x0, y0, zf), uv);
+                    if (!solid(x, y + 1)) quad(new Vector3(x0, y1, zf), new Vector3(x1, y1, zf), new Vector3(x1, y1, zb), new Vector3(x0, y1, zb), uv);
+                }
+            mesh = new Mesh { name = item + " (Minecraft 3D)" };
+            if (verts.Count > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            mesh.SetVertices(verts); mesh.SetUVs(0, uvs); mesh.SetTriangles(tris, 0);
+            mesh.RecalculateNormals(); mesh.RecalculateBounds();
+            mcItemMesh[item] = mesh;
+            return mesh;
+        }
+
+        static bool IsEntity(Transform t)
+        {
+            string n = t.name; int dash = n.IndexOf(" - ");
+            if (dash <= 0 || dash > 8) return false;
+            for (int i = 0; i < dash; i++) if (!char.IsDigit(n[i])) return false;
+            return n.IndexOf("Player", StringComparison.OrdinalIgnoreCase) < 0;
+        }
+
+        static bool IsPickaxeHead(string n)
+        {
+            n = n.ToLowerInvariant();
+            return n.Contains("pickaxe head") || n.Contains("rusty pickaxe") || n.Contains("crystal pick") || n.EndsWith(" - pick(clone)") || n.EndsWith(" - pick");
+        }
+
+        // longest axis of a renderer's model, in world space
+        static Vector3 LongAxis(Renderer r, out float halfLen, out Vector3 center)
+        {
+            Bounds lb; Transform t = r.transform;
+            var mf = r.GetComponent<MeshFilter>();
+            if (mf != null && mf.sharedMesh != null) lb = mf.sharedMesh.bounds;
+            else { center = r.bounds.center; var s = r.bounds.size; halfLen = Mathf.Max(s.x, s.y, s.z) / 2; return s.x >= s.y && s.x >= s.z ? Vector3.right : s.y >= s.z ? Vector3.up : Vector3.forward; }
+            Vector3 e = Vector3.Scale(lb.extents, t.lossyScale);
+            Vector3 ax = e.x >= e.y && e.x >= e.z ? t.right : e.y >= e.z ? t.up : t.forward;
+            halfLen = Mathf.Max(e.x, e.y, e.z);
+            center = t.TransformPoint(lb.center);
+            return ax.normalized;
+        }
+
+        void ApplyMcTools()
+        {
+            // drop swaps whose tool came apart or vanished
+            var gone = new List<Transform>();
+            foreach (var kv in toolSwaps)
+            {
+                var sw = kv.Value;
+                if (kv.Key == null || sw.head == null || !sw.head.IsChildOf(kv.Key) || !mcItems.ContainsKey(sw.item)) { UndoTool(sw); gone.Add(kv.Key); continue; }
+                foreach (var r in sw.hidden) if (r != null && r.enabled) r.enabled = false;
+            }
+            foreach (var g in gone) toolSwaps.Remove(g);
+            if (mcItems.Count == 0) return;
+
+            foreach (var t in UnityEngine.Object.FindObjectsOfType<Transform>())
+            {
+                if (t == null || !IsEntity(t) || !IsPickaxeHead(t.name)) continue;
+                // the whole tool: the highest game object above the head that isn't a player
+                Transform owner = t;
+                for (var p = t.parent; p != null; p = p.parent) if (IsEntity(p)) owner = p;
+                if (toolSwaps.ContainsKey(owner)) continue;
+                bool single = t.name.IndexOf("pickaxe head", StringComparison.OrdinalIgnoreCase) < 0;   // rusty pickaxe / pick: one piece
+                // a loose head with no handle stays as it is
+                var all = new List<Renderer>();
+                foreach (var r in owner.GetComponentsInChildren<Renderer>()) if (r != null && r.enabled && !(r is ParticleSystemRenderer) && !r.name.StartsWith("Minecraft ")) all.Add(r);
+                var headR = new List<Renderer>();
+                foreach (var r in t.GetComponentsInChildren<Renderer>()) if (all.Contains(r)) headR.Add(r);
+                if (headR.Count == 0 || (!single && all.Count == headR.Count)) continue;
+                string item = PickTier(t, owner);
+                if (item == null) return;
+
+                // line the picture's diagonal (grip bottom-left -> head top-right) up with the real tool
+                Bounds hb = headR[0].bounds; foreach (var r in headR) hb.Encapsulate(r.bounds);
+                Vector3 headC = hb.center, axis, grip, span;
+                float hl; Vector3 hc;
+                if (!single)
+                {
+                    // handle = the biggest renderer that isn't the head
+                    Renderer handle = null; float best = -1;
+                    foreach (var r in all) { if (headR.Contains(r)) continue; var sz = r.bounds.size; float v = sz.x * sz.y * sz.z; if (v > best) { best = v; handle = r; } }
+                    Vector3 hax = LongAxis(handle, out hl, out hc);
+                    Vector3 e1 = hc + hax * hl, e2 = hc - hax * hl;
+                    grip = (e1 - headC).sqrMagnitude > (e2 - headC).sqrMagnitude ? e1 : e2;
+                    axis = (headC - grip).normalized;
+                    Vector3 spanAx = LongAxis(headR[0], out hl, out hc);
+                    span = spanAx - axis * Vector3.Dot(spanAx, axis);
+                }
+                else
+                {
+                    // one-piece tool: assume handle along its own up axis, head at the top, head spread along its right axis
+                    Bounds ab = all[0].bounds; foreach (var r in all) ab.Encapsulate(r.bounds);
+                    axis = t.up;
+                    float ext = Vector3.Dot(ab.extents, new Vector3(Mathf.Abs(axis.x), Mathf.Abs(axis.y), Mathf.Abs(axis.z)));
+                    grip = ab.center - axis * ext;
+                    headC = ab.center + axis * ext * 0.7f;
+                    span = t.right - axis * Vector3.Dot(t.right, axis);
+                }
+                if (span.sqrMagnitude < 1e-6f) span = Vector3.Cross(axis, Vector3.up);
+                if (span.sqrMagnitude < 1e-6f) span = Vector3.Cross(axis, Vector3.right);
+                span.Normalize();
+
+                var mesh = McItemMesh(item);
+                var tex = McItemTexture(item);
+                // picture space: diagonal a = (1,1), spread s = (1,-1); the grip is the solid pixel lowest along a
+                Vector3 a = new Vector3(1, 1, 0).normalized, sdir = new Vector3(1, -1, 0).normalized;
+                float minA = float.MaxValue, maxA = float.MinValue;
+                foreach (var v in mesh.vertices) { float d = Vector3.Dot(v, a); if (d < minA) minA = d; if (d > maxA) maxA = d; }
+                float toolLen = Vector3.Dot(headC - grip, axis) + Vector3.Dot(hb.extents, new Vector3(Mathf.Abs(axis.x), Mathf.Abs(axis.y), Mathf.Abs(axis.z)));
+                float k = toolLen / Mathf.Max(1e-3f, maxA - minA);
+                var worldRot = Quaternion.LookRotation(Vector3.Cross(axis, span), axis);          // world: up = axis
+                var spriteRot = Quaternion.LookRotation(Vector3.forward, a);                      // sprite: up = a
+                Quaternion rot = worldRot * Quaternion.Inverse(spriteRot);
+                // make the sprite's spread line up with the head's spread
+                Vector3 sWorld = rot * sdir;
+                if (Vector3.Dot(sWorld, span) < 0) rot = Quaternion.AngleAxis(180f, axis) * rot;
+
+                var go = new GameObject("Minecraft " + item);
+                go.transform.SetParent(owner, true);
+                go.transform.rotation = rot;
+                Vector3 ls = owner.lossyScale;
+                go.transform.localScale = new Vector3(k / Mathf.Max(Mathf.Abs(ls.x), 1e-4f), k / Mathf.Max(Mathf.Abs(ls.y), 1e-4f), k / Mathf.Max(Mathf.Abs(ls.z), 1e-4f));
+                // put the picture's grip end on the real grip
+                Vector3 gripLocal = a * minA;
+                go.transform.position = grip - rot * (gripLocal * k);
+                go.layer = headR[0].gameObject.layer;
+                go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                var baseMat = headR[0].sharedMaterial;
+                var mat = baseMat != null ? new Material(baseMat) : new Material(Shader.Find("Standard"));
+                if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", tex);
+                if (mat.HasProperty("_Color")) mat.SetColor("_Color", Color.white);
+                if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.black);
+                mat.DisableKeyword("_EMISSION");
+                go.AddComponent<MeshRenderer>().sharedMaterial = mat;
+
+                var swap = new ToolSwap { owner = owner, head = t, standIn = go, item = item };
+                foreach (var r in all) { r.enabled = false; swap.hidden.Add(r); }
+                toolSwaps[owner] = swap;
+                LoggerInstance.Msg("Township Textures: " + owner.name + " now looks like a Minecraft " + item.Replace('_', ' ') + " (" + (single ? "one piece" : "head on a handle") + ")");
+            }
+        }
+
+        void UndoTool(ToolSwap sw)
+        {
+            foreach (var r in sw.hidden) if (r != null) { try { r.enabled = true; } catch { } }
+            if (sw.standIn != null) UnityEngine.Object.Destroy(sw.standIn);
+        }
+
+        void RestoreMcTools()
+        {
+            foreach (var sw in toolSwaps.Values) UndoTool(sw);
+            toolSwaps.Clear();
+            foreach (var m in mcItemMesh.Values) if (m != null) UnityEngine.Object.Destroy(m);
+            mcItemMesh.Clear();
+            mcItemTex.Clear();
         }
 
         // ---------------- auto-rig: make a pack model move with the creature's own animations ----------------
