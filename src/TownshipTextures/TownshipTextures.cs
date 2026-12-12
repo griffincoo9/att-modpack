@@ -20,7 +20,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.8.2", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.8.3", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -592,6 +592,17 @@ namespace TownshipTextures
         }
 
         // ---------------- applying ----------------
+        // log a background step that took long enough to be felt as a hitch (at most once a minute per step)
+        readonly Dictionary<string, float> slowLogged = new Dictionary<string, float>();
+        void Slow(string step, System.Diagnostics.Stopwatch w)
+        {
+            double ms = w.Elapsed.TotalMilliseconds;
+            float last;
+            if (ms < 8 || (slowLogged.TryGetValue(step, out last) && Time.realtimeSinceStartup - last < 60)) return;
+            slowLogged[step] = Time.realtimeSinceStartup;
+            LoggerInstance.Msg("Township Textures: background step '" + step + "' took " + ms.ToString("0.0") + " ms (a small hitch)");
+        }
+
         IEnumerator ScanLoop()
         {
             var props = new List<int>();
@@ -636,11 +647,12 @@ namespace TownshipTextures
                             if (++work % 150 == 0) yield return null;   // spread the work over frames
                         }
                     }
-                    if (gen == generation) replaced += ScanTerrain();
-                    if (gen == generation) ApplyBars();
-                    if (gen == generation) { try { ApplyMcTools(); } catch (Exception e) { LoggerInstance.Warning("Township Textures: Minecraft tools - " + e.GetBaseException().Message); } }
-                    if (gen == generation) { try { ApplyModelRules(); } catch (Exception e) { LoggerInstance.Warning("Township Textures: models.txt - " + e.GetBaseException().Message); } }
-                    if (gen == generation) { try { ApplyObjectRules(); } catch (Exception e) { LoggerInstance.Warning("Township Textures: objects.txt - " + e.GetBaseException().Message); } }
+                    // one step per frame (each is a whole-world search), timed so slow ones show up in the log
+                    if (gen == generation) { var w = System.Diagnostics.Stopwatch.StartNew(); replaced += ScanTerrain(); Slow("terrain", w); yield return null; }
+                    if (gen == generation) { var w = System.Diagnostics.Stopwatch.StartNew(); ApplyBars(); Slow("stat bars", w); yield return null; }
+                    if (gen == generation && mcItems.Count > 0) { var w = System.Diagnostics.Stopwatch.StartNew(); try { ApplyMcTools(); } catch (Exception e) { LoggerInstance.Warning("Township Textures: Minecraft tools - " + e.GetBaseException().Message); } Slow("Minecraft tools", w); yield return null; }
+                    if (gen == generation && modelRules.Count > 0) { var w = System.Diagnostics.Stopwatch.StartNew(); try { ApplyModelRules(); } catch (Exception e) { LoggerInstance.Warning("Township Textures: models.txt - " + e.GetBaseException().Message); } Slow("models.txt", w); yield return null; }
+                    if (gen == generation && objRules.Count > 0) { var w = System.Diagnostics.Stopwatch.StartNew(); try { ApplyObjectRules(); } catch (Exception e) { LoggerInstance.Warning("Township Textures: objects.txt - " + e.GetBaseException().Message); } Slow("objects.txt", w); yield return null; }
                     // per-object texture overrides (MaterialPropertyBlocks) win over the material, so swap those too
                     Renderer[] rends = null;
                     try { rends = UnityEngine.Object.FindObjectsOfType<Renderer>(); } catch { }
