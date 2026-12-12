@@ -20,7 +20,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.8.1", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.8.2", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -134,6 +134,7 @@ namespace TownshipTextures
             objRules.Clear();
             modelRules.Clear();
             mcItems.Clear();
+            ReadCustomMetals();
             var packs = new List<string>();
             if (!string.IsNullOrEmpty(ActivePacks.Value.Trim()))
             {
@@ -1524,8 +1525,11 @@ namespace TownshipTextures
                 span.Normalize();
 
                 var mesh = McItemMesh(item);
-                Color metal;
-                var tex = MetalColour(headR, out metal) ? McItemTinted(item, metal) : McItemTexture(item);
+                Color metal = Color.white, glow = Color.black;
+                var custom = FindCustomMetal(headR, t);
+                Texture2D tex;
+                if (custom != null) { metal = custom.colour; glow = custom.glow; tex = McItemTinted(item, metal); }
+                else tex = MetalColour(headR, out metal) ? McItemTinted(item, metal) : McItemTexture(item);
                 // picture space: diagonal a = (1,1), spread s = (1,-1); the grip is the solid pixel lowest along a
                 Vector3 a = new Vector3(1, 1, 0).normalized, sdir = new Vector3(1, -1, 0).normalized;
                 float minA = float.MaxValue, maxA = float.MinValue;
@@ -1555,13 +1559,68 @@ namespace TownshipTextures
                 if (mat.HasProperty("_Color")) mat.SetColor("_Color", Color.white);
                 if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.black);
                 mat.DisableKeyword("_EMISSION");
+                if (glow.maxColorComponent > 0.02f && mat.HasProperty("_EmissionColor"))
+                {
+                    // glowing custom metal: only the head glows, the stick doesn't
+                    if (mat.HasProperty("_EmissionMap")) mat.SetTexture("_EmissionMap", McHeadMask(item));
+                    mat.SetColor("_EmissionColor", glow);
+                    mat.EnableKeyword("_EMISSION");
+                }
                 go.AddComponent<MeshRenderer>().sharedMaterial = mat;
 
                 var swap = new ToolSwap { owner = owner, head = t, standIn = go, item = item };
                 foreach (var r in all) { r.enabled = false; swap.hidden.Add(r); }
                 toolSwaps[owner] = swap;
-                LoggerInstance.Msg("Township Textures: " + owner.name + " now looks like a Minecraft " + item.Replace('_', ' ') + " (" + (single ? "one piece" : "head on a handle") + ", metal colour #" + ColorUtility.ToHtmlStringRGB(metal) + ")");
+                LoggerInstance.Msg("Township Textures: " + owner.name + " now looks like a Minecraft " + item.Replace('_', ' ') + " (" + (single ? "one piece" : "head on a handle") + ", " + (custom != null ? custom.name + ", " : "") + "metal colour #" + ColorUtility.ToHtmlStringRGB(metal) + (glow.maxColorComponent > 0.02f ? ", glows" : "") + ")");
             }
+        }
+
+        // ---- custom metals from the Custom Ingots mod (UserData/CustomIngots/ingots.json) ----
+        [Serializable] public class CiColor { public float r, g, b, a = 1; }
+        [Serializable] public class CiIngot { public string itemName, materialName; public CiColor tint, emission; }
+        [Serializable] public class CiFile { public CiIngot[] ingots; }
+        class CustomMetal { public string name, item; public Color colour, glow; }
+        readonly List<CustomMetal> customMetals = new List<CustomMetal>();
+
+        void ReadCustomMetals()
+        {
+            customMetals.Clear();
+            try
+            {
+                string f = Path.Combine(Path.GetDirectoryName(root), Path.Combine("CustomIngots", "ingots.json"));
+                if (!File.Exists(f)) return;
+                var data = JsonUtility.FromJson<CiFile>(File.ReadAllText(f));
+                if (data == null || data.ingots == null) return;
+                foreach (var i in data.ingots)
+                {
+                    if (i == null || string.IsNullOrEmpty(i.materialName) || i.tint == null) continue;
+                    var m = new CustomMetal { name = i.materialName, item = (i.itemName ?? "").Replace(" Ingot", ""), colour = new Color(i.tint.r, i.tint.g, i.tint.b, 1) };
+                    m.glow = i.emission != null ? new Color(i.emission.r, i.emission.g, i.emission.b, 1) : Color.black;
+                    customMetals.Add(m);
+                }
+                // longest names first, so "Crysteel" isn't mistaken for "Crystal" and the like
+                customMetals.Sort((x, y) => y.name.Length.CompareTo(x.name.Length));
+                LoggerInstance.Msg("Township Textures: " + customMetals.Count + " custom metals from Custom Ingots");
+            }
+            catch (Exception e) { LoggerInstance.Warning("Township Textures: couldn't read Custom Ingots metals - " + e.GetBaseException().Message); }
+        }
+
+        static string Squash(string s) { var sb = new StringBuilder(); foreach (char c in s.ToLowerInvariant()) if (char.IsLetterOrDigit(c)) sb.Append(c); return sb.ToString(); }
+
+        CustomMetal FindCustomMetal(List<Renderer> headR, Transform head)
+        {
+            if (customMetals.Count == 0) return null;
+            var names = new StringBuilder();
+            for (var p = head; p != null; p = p.parent) names.Append(' ').Append(p.name);
+            foreach (var r in headR)
+            {
+                foreach (var m in r.sharedMaterials) if (m != null) names.Append(' ').Append(m.name);
+                foreach (var c in r.GetComponents<Component>()) if (c != null) names.Append(' ').Append(c.GetType().Name);
+            }
+            string all = Squash(names.ToString());
+            foreach (var cm in customMetals)
+                if (all.Contains(Squash(cm.name)) || (cm.item.Length > 2 && all.Contains(Squash(cm.item)))) return cm;
+            return null;
         }
 
         // ---- metal colour: what colour the game actually draws this pickaxe head ----
@@ -1666,6 +1725,29 @@ namespace TownshipTextures
             t.Apply(false);
             t.filterMode = FilterMode.Point; t.wrapMode = TextureWrapMode.Clamp;
             t.name = key;
+            ourTextures.Add(t.GetInstanceID());
+            mcItemTex[key] = t;
+            return t;
+        }
+
+        // white where the head is, black elsewhere: used as the glow map so only the metal glows
+        Texture2D McHeadMask(string item)
+        {
+            string key = item + "#mask";
+            Texture2D t;
+            if (mcItemTex.TryGetValue(key, out t) && t != null) return t;
+            var tinted = McItemTinted(item, new Color(1, 0, 1, 1));        // magenta marks the head pixels
+            var px = tinted.GetPixels32();
+            for (int i = 0; i < px.Length; i++)
+            {
+                var c = px[i];
+                bool head = c.a > 127 && c.g < 40 && c.r > 30 && c.b > 30 && Mathf.Abs(c.r - c.b) < 12;
+                byte v = (byte)(head ? Mathf.Clamp((c.r + c.b) / 2, 90, 255) : 0);
+                px[i] = new Color32(v, v, v, 255);
+            }
+            t = new Texture2D(tinted.width, tinted.height, TextureFormat.RGBA32, false, false);
+            t.SetPixels32(px); t.Apply(false);
+            t.filterMode = FilterMode.Point; t.wrapMode = TextureWrapMode.Clamp; t.name = key;
             ourTextures.Add(t.GetInstanceID());
             mcItemTex[key] = t;
             return t;
