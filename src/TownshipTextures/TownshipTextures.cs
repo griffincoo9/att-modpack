@@ -20,7 +20,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.8.0", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.8.1", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -1524,7 +1524,8 @@ namespace TownshipTextures
                 span.Normalize();
 
                 var mesh = McItemMesh(item);
-                var tex = McItemTexture(item);
+                Color metal;
+                var tex = MetalColour(headR, out metal) ? McItemTinted(item, metal) : McItemTexture(item);
                 // picture space: diagonal a = (1,1), spread s = (1,-1); the grip is the solid pixel lowest along a
                 Vector3 a = new Vector3(1, 1, 0).normalized, sdir = new Vector3(1, -1, 0).normalized;
                 float minA = float.MaxValue, maxA = float.MinValue;
@@ -1559,8 +1560,115 @@ namespace TownshipTextures
                 var swap = new ToolSwap { owner = owner, head = t, standIn = go, item = item };
                 foreach (var r in all) { r.enabled = false; swap.hidden.Add(r); }
                 toolSwaps[owner] = swap;
-                LoggerInstance.Msg("Township Textures: " + owner.name + " now looks like a Minecraft " + item.Replace('_', ' ') + " (" + (single ? "one piece" : "head on a handle") + ")");
+                LoggerInstance.Msg("Township Textures: " + owner.name + " now looks like a Minecraft " + item.Replace('_', ' ') + " (" + (single ? "one piece" : "head on a handle") + ", metal colour #" + ColorUtility.ToHtmlStringRGB(metal) + ")");
             }
+        }
+
+        // ---- metal colour: what colour the game actually draws this pickaxe head ----
+        readonly Dictionary<int, Color> texAverage = new Dictionary<int, Color>();
+
+        Color AverageColour(Texture t)
+        {
+            Color c;
+            if (texAverage.TryGetValue(t.GetInstanceID(), out c)) return c;
+            var rt = RenderTexture.GetTemporary(16, 16, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            var prev = RenderTexture.active;
+            Graphics.Blit(t, rt);
+            RenderTexture.active = rt;
+            var small = new Texture2D(16, 16, TextureFormat.RGBA32, false);
+            small.ReadPixels(new Rect(0, 0, 16, 16), 0, 0);
+            small.Apply(false);
+            RenderTexture.active = prev;
+            RenderTexture.ReleaseTemporary(rt);
+            float r = 0, g = 0, b = 0;
+            foreach (var p in small.GetPixels()) { r += p.r; g += p.g; b += p.b; }
+            UnityEngine.Object.Destroy(small);
+            c = new Color(r / 256f, g / 256f, b / 256f, 1);
+            texAverage[t.GetInstanceID()] = c;
+            return c;
+        }
+
+        bool MetalColour(List<Renderer> headR, out Color metal)
+        {
+            metal = Color.white;
+            Renderer r = headR[0]; float best = -1;
+            foreach (var x in headR) { var sz = x.bounds.size; float v = sz.x * sz.y * sz.z; if (v > best) { best = v; r = x; } }
+            var m = r.sharedMaterial;
+            if (m == null) return false;
+            Color tint = Color.white; bool any = false;
+            foreach (var prop in new[] { "_Color", "_BaseColor", "_MainColor", "_Tint" })
+                if (m.HasProperty(prop)) { tint = m.GetColor(prop); any = true; break; }
+            if (r.HasPropertyBlock())
+            {
+                var mpb = new MaterialPropertyBlock();
+                r.GetPropertyBlock(mpb);
+                foreach (var prop in new[] { "_Color", "_BaseColor", "_MainColor", "_Tint" })
+                {
+                    var c = mpb.GetColor(prop);
+                    if (c.r + c.g + c.b > 0.01f) { tint = c; any = true; break; }
+                }
+            }
+            Texture main = m.HasProperty("_MainTex") ? m.GetTexture("_MainTex") : null;
+            Color avg = main != null ? AverageColour(main) : Color.white;
+            if (main == null && !any) return false;
+            metal = new Color(avg.r * tint.r, avg.g * tint.g, avg.b * tint.b, 1);
+            return true;
+        }
+
+        // The pack's pickaxe with its head pixels repainted in the metal colour (shading kept); the stick stays as drawn.
+        Texture2D McItemTinted(string item, Color metal)
+        {
+            string key = item + "#" + ColorUtility.ToHtmlStringRGB(metal);
+            Texture2D t;
+            if (mcItemTex.TryGetValue(key, out t) && t != null) return t;
+            var src = McItemTexture(item);
+            int w = src.width, h = Mathf.Min(src.height, src.width), yOff = src.height - h;
+            var px = src.GetPixels32();
+            // the stick: pixels on the main diagonal in the lower-left half, and anything coloured like them
+            var stick = new List<Color32>();
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    var c = px[(y + yOff) * src.width + x];
+                    if (c.a < 128) continue;
+                    if (Mathf.Abs(y - x) <= 1 && x + y < w * 0.75f) stick.Add(c);
+                }
+            System.Func<Color32, bool> isStick = c =>
+            {
+                foreach (var s2 in stick) if (Mathf.Abs(c.r - s2.r) + Mathf.Abs(c.g - s2.g) + Mathf.Abs(c.b - s2.b) < 40) return true;
+                return false;
+            };
+            float sum = 0; int n = 0;
+            var head = new bool[px.Length];
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    int i = (y + yOff) * src.width + x;
+                    var c = px[i];
+                    if (c.a < 128) continue;
+                    bool onStick = Mathf.Abs(y - x) <= 1 && isStick(c);
+                    if (onStick) continue;
+                    head[i] = true;
+                    sum += (c.r * 0.299f + c.g * 0.587f + c.b * 0.114f) / 255f; n++;
+                }
+            float mean = n > 0 ? Mathf.Max(0.05f, sum / n) : 0.5f;
+            var outPx = (Color32[])px.Clone();
+            for (int i = 0; i < px.Length; i++)
+            {
+                if (!head[i]) continue;
+                var c = px[i];
+                float l = (c.r * 0.299f + c.g * 0.587f + c.b * 0.114f) / 255f;
+                float k = Mathf.Clamp(0.55f + (l / mean - 1f) * 0.9f + 0.45f, 0.25f, 1.8f);    // keep Minecraft's light and dark
+                outPx[i] = new Color32((byte)Mathf.Clamp(metal.r * k * 255f, 0, 255), (byte)Mathf.Clamp(metal.g * k * 255f, 0, 255), (byte)Mathf.Clamp(metal.b * k * 255f, 0, 255), c.a);
+            }
+            t = new Texture2D(src.width, src.height, TextureFormat.RGBA32, false, false);
+            t.SetPixels32(outPx);
+            t.Apply(false);
+            t.filterMode = FilterMode.Point; t.wrapMode = TextureWrapMode.Clamp;
+            t.name = key;
+            ourTextures.Add(t.GetInstanceID());
+            mcItemTex[key] = t;
+            return t;
         }
 
         void UndoTool(ToolSwap sw)
@@ -1576,6 +1684,7 @@ namespace TownshipTextures
             foreach (var m in mcItemMesh.Values) if (m != null) UnityEngine.Object.Destroy(m);
             mcItemMesh.Clear();
             mcItemTex.Clear();
+            texAverage.Clear();
         }
 
         // ---------------- auto-rig: make a pack model move with the creature's own animations ----------------
