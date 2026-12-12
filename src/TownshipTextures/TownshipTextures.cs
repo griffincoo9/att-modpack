@@ -20,7 +20,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.8.3", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.8.4", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -669,7 +669,18 @@ namespace TownshipTextures
                 }
 
                 float until = Time.realtimeSinceStartup + Mathf.Max(1f, ScanInterval.Value);
-                while (Time.realtimeSinceStartup < until && gen == generation) yield return null;
+                float nextPending = 0f;
+                while (Time.realtimeSinceStartup < until && gen == generation)
+                {
+                    if (modelsPending && Time.realtimeSinceStartup > nextPending)
+                    {
+                        nextPending = Time.realtimeSinceStartup + 0.25f;
+                        var w = System.Diagnostics.Stopwatch.StartNew();
+                        try { ApplyModelRules(); } catch (Exception e) { LoggerInstance.Warning("Township Textures: models.txt - " + e.GetBaseException().Message); }
+                        Slow("models.txt", w);
+                    }
+                    yield return null;
+                }
             }
         }
 
@@ -1061,10 +1072,40 @@ namespace TownshipTextures
                                 : new ObjOrig { mat = m, prop = prop, tex = m.GetTexture(prop) });
         }
 
+        // Creatures (Animators) and items (Rigidbodies) are far fewer than all renderers in the world.
+        // Each candidate is looked at once; ones already checked are skipped next time.
+        List<Transform> NewCandidates(HashSet<int> seen)
+        {
+            var list = new List<Transform>();
+            foreach (var a in UnityEngine.Object.FindObjectsOfType<Animator>()) if (a != null && seen.Add(a.GetInstanceID())) list.Add(a.transform);
+            foreach (var rb in UnityEngine.Object.FindObjectsOfType<Rigidbody>()) if (rb != null && seen.Add(rb.GetInstanceID())) list.Add(rb.transform);
+            return list;
+        }
+        readonly HashSet<int> objCandSeen = new HashSet<int>();
+        readonly HashSet<int> modelCandSeen = new HashSet<int>();
+        readonly HashSet<int> meshChecked = new HashSet<int>();
+        readonly Dictionary<string, BoneWeight[]> rigCache = new Dictionary<string, BoneWeight[]>();
+        bool modelsPending;
+        readonly List<Transform> pendingCands = new List<Transform>();
+        List<Transform> TakePending()
+        {
+            var l = new List<Transform>(pendingCands);
+            pendingCands.Clear();
+            l.AddRange(NewCandidates(modelCandSeen));
+            return l;
+        }
+
         void ApplyObjectRules()
         {
             if (objRules.Count == 0) return;
-            foreach (var r in UnityEngine.Object.FindObjectsOfType<Renderer>())
+            var rends = new List<Renderer>();
+            foreach (var c in NewCandidates(objCandSeen))
+            {
+                bool match = false;
+                foreach (var rule in objRules) if (HasAncestorNamed(c, rule.obj)) { match = true; break; }
+                if (match) rends.AddRange(c.GetComponentsInChildren<Renderer>(true));
+            }
+            foreach (var r in rends)
             {
                 if (r == null) continue;
                 foreach (var rule in objRules)
@@ -1142,7 +1183,7 @@ namespace TownshipTextures
                 if (o.mat == null) continue;
                 try { if (o.isColor) o.mat.SetColor(o.prop, o.col); else o.mat.SetTexture(o.prop, o.tex); } catch { }
             }
-            objOrig.Clear(); objTouched.Clear();
+            objOrig.Clear(); objTouched.Clear(); objCandSeen.Clear();
             foreach (var kv in meshOrig) if (kv.Key != null) { try { kv.Key.sharedMesh = kv.Value; } catch { } }
             meshOrig.Clear();
             RestoreModels();
@@ -1262,9 +1303,12 @@ namespace TownshipTextures
             if (modelRules.Count == 0) return;
             // keep hidden originals hidden (the game can switch them back on)
             foreach (var h in modelHidden) if (h != null && h.enabled) h.enabled = false;
-            foreach (var mf in UnityEngine.Object.FindObjectsOfType<MeshFilter>())
+            bool meshRules = false;
+            foreach (var rule in modelRules) if (!rule.whole) { meshRules = true; break; }
+            if (meshRules) foreach (var mf in UnityEngine.Object.FindObjectsOfType<MeshFilter>())
             {
                 if (mf == null || mf.sharedMesh == null || modelTouched.Contains(mf.GetInstanceID())) continue;
+                if (!meshChecked.Add(mf.GetInstanceID())) continue;          // looked at already
                 string meshName = mf.sharedMesh.name.Replace(" Instance", "").Trim();
                 foreach (var rule in modelRules)
                 {
@@ -1282,16 +1326,20 @@ namespace TownshipTextures
             bool wholeRules = false;
             foreach (var rule in modelRules) if (rule.whole) { wholeRules = true; break; }
             if (!wholeRules) return;
-            foreach (var r in UnityEngine.Object.FindObjectsOfType<Renderer>())
+            modelsPending = false;
+            int budget = 1;                                   // build one model per call, so nothing freezes
+            foreach (var c in pendingCands.Count > 0 ? TakePending() : NewCandidates(modelCandSeen))
             {
-                if (r == null || r is ParticleSystemRenderer) continue;
+                if (c == null) continue;
+                if (budget <= 0) { pendingCands.Add(c); modelsPending = true; continue; }
                 foreach (var rule in modelRules)
                 {
                     if (!rule.whole) continue;
                     Transform owner = null;
-                    for (var p = r.transform; p != null; p = p.parent)
+                    for (var p = c; p != null; p = p.parent)
                         if (p.name.IndexOf(rule.target, StringComparison.OrdinalIgnoreCase) >= 0) owner = p;   // the outermost match
                     if (owner == null || modelStandIns.ContainsKey(owner)) continue;
+                    budget--;
                     // measure the whole object, hide it, and draw the new model in its place
                     var all = new List<Renderer>();
                     foreach (var rr in owner.GetComponentsInChildren<Renderer>()) if (rr != null && rr.enabled && !(rr is ParticleSystemRenderer)) all.Add(rr);
@@ -1303,11 +1351,12 @@ namespace TownshipTextures
                     go.transform.position = wb.center;
                     go.transform.rotation = owner.rotation;
                     Vector3 ls = owner.lossyScale;
-                    go.transform.localScale = new Vector3(1f / Mathf.Max(Mathf.Abs(ls.x), 1e-4f), 1f / Mathf.Max(Mathf.Abs(ls.y), 1e-4f), 1f / Mathf.Max(Mathf.Abs(ls.z), 1e-4f));
                     go.layer = all[0].gameObject.layer;
                     Bounds local = new Bounds(Vector3.zero, Quaternion.Inverse(owner.rotation) * wb.size);
                     local.size = new Vector3(Mathf.Abs(local.size.x), Mathf.Abs(local.size.y), Mathf.Abs(local.size.z));
-                    var mesh = Fitted(rule, local, rule.file + "|object|" + local.size.ToString("F3"));
+                    float want = Mathf.Max(local.size.x, local.size.y, local.size.z);
+                    go.transform.localScale = new Vector3(want / Mathf.Max(Mathf.Abs(ls.x), 1e-4f), want / Mathf.Max(Mathf.Abs(ls.y), 1e-4f), want / Mathf.Max(Mathf.Abs(ls.z), 1e-4f));
+                    var mesh = Fitted(rule, new Bounds(Vector3.zero, Vector3.one), rule.file + "|unit");   // built once, sized by the transform
                     if (mesh == null) { UnityEngine.Object.Destroy(go); continue; }
                     // copy the material of the object's biggest part (its body), not whatever came first (often glowing eyes)
                     Renderer biggest = all[0]; float bigVol = -1;
@@ -1489,7 +1538,17 @@ namespace TownshipTextures
             foreach (var g in gone) toolSwaps.Remove(g);
             if (mcItems.Count == 0) return;
 
-            foreach (var t in UnityEngine.Object.FindObjectsOfType<Transform>())
+            // pickaxe heads are items (with a Rigidbody) or sit on a handle item: look at items only, not the whole world
+            var heads = new List<Transform>();
+            foreach (var rb in UnityEngine.Object.FindObjectsOfType<Rigidbody>())
+            {
+                if (rb == null) continue;
+                var rt = rb.transform;
+                if (IsPickaxeHead(rt.name)) { heads.Add(rt); continue; }
+                if (rt.name.IndexOf("Handle", StringComparison.OrdinalIgnoreCase) < 0 && rt.name.IndexOf("Pick", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                foreach (var ch in rt.GetComponentsInChildren<Transform>(true)) if (ch != rt && IsPickaxeHead(ch.name)) heads.Add(ch);
+            }
+            foreach (var t in heads)
             {
                 if (t == null || !IsEntity(t) || !IsPickaxeHead(t.name)) continue;
                 // the whole tool: the highest game object above the head that isn't a player
@@ -1811,11 +1870,17 @@ namespace TownshipTextures
                 bEnd[i] = kids > 0 ? sum / kids : a[i];
             }
 
-            var mesh = UnityEngine.Object.Instantiate(fitted);       // this creature's own copy (weights depend on its pose)
+            var mesh = UnityEngine.Object.Instantiate(fitted);       // this creature's own copy
             mesh.name = fitted.name + " (rigged)";
-            var verts = mesh.vertices;
             var l2w = go.transform.localToWorldMatrix;
-            var weights = new BoneWeight[verts.Length];
+            var rigKey = new StringBuilder(rule.file);
+            foreach (var b in bones) rigKey.Append('|').Append(b.name.Substring(Math.Max(0, b.name.IndexOf(" - ") + 1)));
+            BoneWeight[] weights;
+            bool reused = rigCache.TryGetValue(rigKey.ToString(), out weights) && weights.Length == fitted.vertexCount;
+            if (!reused)
+            {
+            var verts = fitted.vertices;
+            weights = new BoneWeight[verts.Length];
             for (int v = 0; v < verts.Length; v++)
             {
                 Vector3 p = l2w.MultiplyPoint3x4(verts[v]);
@@ -1834,6 +1899,8 @@ namespace TownshipTextures
                 float sw = w0 + w1;
                 weights[v] = new BoneWeight { boneIndex0 = i0, weight0 = w0 / sw, boneIndex1 = i1, weight1 = w1 / sw };
             }
+            rigCache[rigKey.ToString()] = weights;
+            }
             var bind = new Matrix4x4[nb];
             for (int i = 0; i < nb; i++) bind[i] = bones[i].worldToLocalMatrix * l2w;
             mesh.boneWeights = weights;
@@ -1848,7 +1915,7 @@ namespace TownshipTextures
             fittedMeshes[fitted.name + "|rig|" + go.GetInstanceID()] = mesh;    // freed with the others
             var names = new StringBuilder();
             for (int i = 0; i < Mathf.Min(nb, 40); i++) names.Append(i == 0 ? "" : ", ").Append(bones[i].name);
-            LoggerInstance.Msg("Township Textures: rigged " + Path.GetFileName(rule.file) + " to " + nb + " bones of " + owner.name + ": " + names);
+            LoggerInstance.Msg("Township Textures: rigged " + Path.GetFileName(rule.file) + " to " + nb + " bones of " + owner.name + (reused ? " (reused fit)" : ": " + names));
             return true;
         }
 
@@ -1856,6 +1923,7 @@ namespace TownshipTextures
         {
             foreach (var kv in modelMeshOrig) if (kv.Key != null) { try { kv.Key.sharedMesh = kv.Value; } catch { } }
             modelMeshOrig.Clear(); modelTouched.Clear();
+            meshChecked.Clear(); modelCandSeen.Clear(); objCandSeen.Clear(); pendingCands.Clear(); modelsPending = false;
             foreach (var h in modelHidden) if (h != null) { try { h.enabled = true; } catch { } }
             modelHidden.Clear();
             foreach (var go in modelStandIns.Values) if (go != null) UnityEngine.Object.Destroy(go);
