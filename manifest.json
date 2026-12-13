@@ -3,7 +3,7 @@
   "files": [
     {
       "filename": "TownshipTextures.dll",
-      "sha256": "F8C9AC870A9E1130A3CE9AA0ED3ED5582DF59D32BB4EF5D56B1EA6A9972AE2F6",
+      "sha256": "32A0B63E7D110D28190A0987494283B7FA39023556EE1E3D7FE23B6E1477409D",
       "url": "mods/TownshipTextures.dll"
     },
     {
@@ -15,6 +15,21 @@
       "filename": "TownshipTuner.dll",
       "sha256": "070093A78ECD6A9F46D36E859429F804793961D405D7A1462A7D8C357A1275AA",
       "url": "mods/TownshipTuner.dll"
+    },
+    {
+      "filename": "LagFix.dll",
+      "sha256": "D671811E2B630DC389430266054DF8C976872E4F8935A2DAEC90237B5B33CB5E",
+      "url": "mods/LagFix.dll"
+    },
+    {
+      "filename": "TownshipJump.dll",
+      "sha256": "D7B56DD64B9EE4D7549A06444D7F37DF684DE1982C863079CDE2A7E010C49F35",
+      "url": "mods/TownshipJump.dll"
+    },
+    {
+      "filename": "TownshipView.dll",
+      "sha256": "9B5D26BFEB90A7F8BB66C191B4F1656E6F3FEC2774E02005E9211F86630EC540",
+      "url": "mods/TownshipView.dll"
     },
     {
       "filename": "HolidayHats.dll",

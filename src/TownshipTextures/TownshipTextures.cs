@@ -16,11 +16,12 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
+using System.Runtime.CompilerServices;
 using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.8.4", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.9.0", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -99,6 +100,8 @@ namespace TownshipTextures
             MelonCoroutines.Start(WatchFolder());
             MelonCoroutines.Start(AutoDumpLoop());
             if (FullDump.Value) MelonCoroutines.Start(FullDumpRun());
+            try { AddTabletApp(); tabletApp = true; }
+            catch (Exception e) { LoggerInstance.Msg("Township Textures: no tablet app (" + e.GetBaseException().Message + ") - Home key menu only"); }
         }
 
         public override void OnUpdate()
@@ -907,8 +910,9 @@ namespace TownshipTextures
 
         void Toast(string s)
         {
-            toast = s + "      (" + PackKeyPref.Value + " = next pack)";
-            toastUntil = Time.realtimeSinceStartup + 4f;
+            // shown the game's way (floating text in front of you); the monitor line is only a fallback
+            if (GriffinShared.GameMessage.Say(s, 3f)) toastUntil = 0;
+            else { toast = s; toastUntil = Time.realtimeSinceStartup + 4f; }
             LoggerInstance.Msg("Township Textures: " + s);
         }
 
@@ -1525,6 +1529,9 @@ namespace TownshipTextures
             return ax.normalized;
         }
 
+        class ToolLook { public int count; public List<Transform> heads; }
+        readonly Dictionary<int, ToolLook> toolLooks = new Dictionary<int, ToolLook>();
+
         void ApplyMcTools()
         {
             // drop swaps whose tool came apart or vanished
@@ -1540,14 +1547,27 @@ namespace TownshipTextures
 
             // pickaxe heads are items (with a Rigidbody) or sit on a handle item: look at items only, not the whole world
             var heads = new List<Transform>();
+            var seen = new HashSet<int>();
             foreach (var rb in UnityEngine.Object.FindObjectsOfType<Rigidbody>())
             {
                 if (rb == null) continue;
                 var rt = rb.transform;
+                int id = rt.GetInstanceID(); seen.Add(id);
                 if (IsPickaxeHead(rt.name)) { heads.Add(rt); continue; }
-                if (rt.name.IndexOf("Handle", StringComparison.OrdinalIgnoreCase) < 0 && rt.name.IndexOf("Pick", StringComparison.OrdinalIgnoreCase) < 0) continue;
-                foreach (var ch in rt.GetComponentsInChildren<Transform>(true)) if (ch != rt && IsPickaxeHead(ch.name)) heads.Add(ch);
+                // only look inside an item again when pieces were added or removed since last time
+                int count = rt.hierarchyCount;
+                ToolLook look;
+                if (!toolLooks.TryGetValue(id, out look) || look.count != count)
+                {
+                    look = new ToolLook { count = count, heads = null };
+                    if (rt.name.IndexOf("Handle", StringComparison.OrdinalIgnoreCase) >= 0 || rt.name.IndexOf("Pick", StringComparison.OrdinalIgnoreCase) >= 0)
+                        foreach (var ch in rt.GetComponentsInChildren<Transform>(true))
+                            if (ch != rt && IsPickaxeHead(ch.name)) { if (look.heads == null) look.heads = new List<Transform>(); look.heads.Add(ch); }
+                    toolLooks[id] = look;
+                }
+                if (look.heads != null) foreach (var h in look.heads) if (h != null) heads.Add(h);
             }
+            if (toolLooks.Count > seen.Count + 200) { var drop = new List<int>(); foreach (var k in toolLooks.Keys) if (!seen.Contains(k)) drop.Add(k); foreach (var k in drop) toolLooks.Remove(k); }
             foreach (var t in heads)
             {
                 if (t == null || !IsEntity(t) || !IsPickaxeHead(t.name)) continue;
@@ -1982,7 +2002,7 @@ namespace TownshipTextures
 
                 if (Enabled.Value) Reload();
                 if (menuOpen) { packInfo.Clear(); OpenMenu(); }
-                Toast(added.Count > 0 ? "New texture pack found: " + string.Join(", ", added.ToArray()) + (ActivePacks.Value.Trim() == "" ? " (loaded)" : " - pick it in the Home menu")
+                Toast(added.Count > 0 ? "New texture pack found: " + string.Join(", ", added.ToArray()) + (ActivePacks.Value.Trim() == "" ? " (loaded)" : " - add it in the Textures app on your tablet")
                                       : "Texture packs changed - reloaded");
             }
         }
@@ -2005,6 +2025,14 @@ namespace TownshipTextures
         CursorLockMode prevLock = CursorLockMode.None; bool prevVisible = true, cursorTaken;
 
         void OpenMenu()
+        {
+            // with TabletUILib the menu lives on the in-game tablet instead of the monitor
+            if (tabletApp) { try { OpenTabletApp(); return; } catch { } }
+            BuildLists();
+            menuOpen = true; MenuCursor(true);
+        }
+
+        void BuildLists()
         {
             var all = PackNames();
             selList = new List<string>();
@@ -2031,12 +2059,16 @@ namespace TownshipTextures
             }
             availList = all.FindAll(n => !selList.Exists(s => string.Equals(s, n, StringComparison.OrdinalIgnoreCase)));
             availTop = selTop = 0; kbSide = selList.Count > 0 ? 1 : 0; kbIndex = 0;
-            menuOpen = true; MenuCursor(true);
         }
 
         void ApplyMenu()
         {
             menuOpen = false; MenuCursor(false);
+            ApplySelection();
+        }
+
+        void ApplySelection()
+        {
             if (selList.Count == 0)
             {
                 Enabled.Value = false; MelonPreferences.Save();
@@ -2113,6 +2145,89 @@ namespace TownshipTextures
             if (i < 0 || j < 0 || i >= selList.Count || j >= selList.Count) return;
             var t = selList[i]; selList[i] = selList[j]; selList[j] = t;
             if (kbSide == 1 && kbIndex == i) kbIndex = j;
+        }
+
+
+        // ---------------- texture packs on the in-game tablet (TabletUILib) ----------------
+        // A "Textures" app on the tablet wheel: see the selected packs (top one wins), add, remove, reorder,
+        // turn packs off, reload. Every change applies straight away.
+        bool tabletApp;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void AddTabletApp()
+        {
+            TabletUILib.TabletUI.Wheel.App("Textures", "Textures", TabletHome);
+            try { TabletUILib.TabletUI.Wheel.Image("TownshipTextures.textures.png", "Textures"); } catch { }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void OpenTabletApp() { TabletUILib.TabletUI.Go(TabletHome); }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void TabletRefresh() { try { TabletUILib.TabletUI.Refresh(); } catch { } }
+
+        static string Short(string t, int n) { t = (t ?? "").Replace("\n", " ").Replace("\r", ""); return t.Length > n ? t.Substring(0, n - 1) + "…" : t; }
+
+        TabletUILib.Page TabletHome()
+        {
+            BuildLists();
+            string status = !Enabled.Value || selList.Count == 0 ? "Using the game's own textures" : "Using " + selList.Count + (selList.Count == 1 ? " pack" : " packs");
+            var p = new TabletUILib.Page("Texture Packs", status);
+            p.Toggle("Texture packs on", () => Enabled.Value, v =>
+            {
+                if (v) { Enabled.Value = true; MelonPreferences.Save(); Reload(); Toast("Texture packs on"); }
+                else { Enabled.Value = false; MelonPreferences.Save(); generation++; RestoreAll(); Toast("Texture packs off (game's own textures)"); }
+                TabletRefresh();
+            });
+            if (selList.Count == 0) p.Text("No packs selected", "Add one below");
+            else
+            {
+                p.Text("Selected packs", "The top one wins where packs overlap");
+                for (int i = 0; i < selList.Count; i++)
+                {
+                    string n = selList[i];
+                    p.Link((i + 1) + ". " + n, Short(GetPackInfo(n).desc, 60), () => TabletPack(n));
+                }
+            }
+            p.Link("Add a pack", availList.Count == 0 ? "All packs are already selected" : availList.Count + " more in your TexturePacks folder", TabletAvailable);
+            p.Button("Reload packs", "Pick up edited or new files", () => { Reload(); Toast("Texture packs reloaded"); });
+            return p;
+        }
+
+        TabletUILib.Page TabletAvailable()
+        {
+            BuildLists();
+            var p = new TabletUILib.Page("Add a Pack", availList.Count + " available");
+            if (availList.Count == 0) p.Text("Nothing to add", "Put pack folders or Minecraft .zip packs in UserData\\TexturePacks");
+            foreach (var n in availList)
+            {
+                string name = n;
+                p.Button(name, Short(GetPackInfo(name).desc, 60), () =>
+                {
+                    BuildLists(); AddPack(name); ApplySelection();
+                    try { TabletUILib.TabletUI.Back(); } catch { }
+                    TabletRefresh();
+                });
+            }
+            return p;
+        }
+
+        TabletUILib.Page TabletPack(string name)
+        {
+            BuildLists();
+            int i = selList.FindIndex(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase));
+            var p = new TabletUILib.Page(name, i < 0 ? "Not selected" : "Position " + (i + 1) + " of " + selList.Count);
+            p.Text(Short(GetPackInfo(name).desc, 90));
+            if (i < 0) return p;
+            if (i > 0) p.Button("Move up", "Wins over more packs", () => { BuildLists(); MoveSel(i, -1); ApplySelection(); TabletRefresh(); });
+            if (i < selList.Count - 1) p.Button("Move down", "Loses to more packs", () => { BuildLists(); MoveSel(i, 1); ApplySelection(); TabletRefresh(); });
+            p.Button("Remove", "Stop using this pack", () =>
+            {
+                BuildLists(); RemovePack(name); ApplySelection();
+                try { TabletUILib.TabletUI.Back(); } catch { }
+                TabletRefresh();
+            });
+            return p;
         }
 
         void OpenFolder()

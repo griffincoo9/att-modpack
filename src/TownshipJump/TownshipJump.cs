@@ -1,0 +1,298 @@
+// Township Jump for A Township Tale (MelonLoader)
+//  - press the right controller's A button (or Space on the keyboard) to jump
+//  - turn it on/off with the "Jump" bubble on the tablet wheel (TabletUILib)
+//  - while jumping is on, the right hand's teleport (also on A) is switched off; turn jumping off to get it back
+//  - jump height is in MelonPreferences (JumpHeight, metres)
+using System;
+using System.Reflection;
+using HarmonyLib;
+using MelonLoader;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.XR;
+
+[assembly: MelonInfo(typeof(TownshipJump.Main), "Township Jump", "1.4.1", "Griffin")]
+[assembly: MelonGame]
+[assembly: MelonAdditionalDependencies("TabletUILib")]
+
+namespace TownshipJump
+{
+    public class Main : MelonMod
+    {
+        MelonPreferences_Entry<bool> enabled;
+        MelonPreferences_Entry<float> height;
+        MelonPreferences_Entry<float> cooldown;
+
+        // game types, found by name so a game update can't crash the mod
+        Type playerType, slType;
+        PropertyInfo currentProp;
+        FieldInfo velocityField, settingsField;
+        MethodInfo groundedGetter, enabledGetter;
+        PropertyInfo gravityMult;
+        bool looked, broken;
+
+        // SteamVR's A button (the game's "Teleport" action) - used when the game runs through SteamVR
+        object steamAction; MethodInfo steamGetState; object steamRight; bool steamLooked;
+
+        bool wasDown;
+        float nextJump;
+
+        public override void OnInitializeMelon()
+        {
+            var c = MelonPreferences.CreateCategory("TownshipJump", "Township Jump");
+            enabled = c.CreateEntry("Enabled", true, "Jumping on");
+            height = c.CreateEntry("JumpHeight", 1.0f, "Jump height in metres");
+            cooldown = c.CreateEntry("Cooldown", 0.35f, "Seconds between jumps");
+
+            try { BlockTeleport(); }
+            catch (Exception e) { LoggerInstance.Warning("Couldn't switch off A-button teleport: " + e.GetBaseException().Message); }
+            try { AddBubble(); }
+            catch (Exception e) { LoggerInstance.Warning("Couldn't add the Jump bubble (is TabletUILib installed?): " + e.GetBaseException().Message); }
+            LoggerInstance.Msg("Township Jump ready - right A button jumps (" + height.Value.ToString("0.0") + " m), toggle it with the Jump bubble on your tablet wheel");
+        }
+
+        // The game turns the hand's teleporter on/off every movement update; right after it does, turn the
+        // right hand's one off again while jumping is on (A is both teleport and jump).
+        static Main inst;
+        static PropertyInfo rightHandProp, teleporterProp;
+
+        // ---- the lift ----
+        static float liftSpeed, liftGravity, liftStarted;
+        static int steps;
+        static FieldInfo ccField;
+
+        Transform Body()
+        {
+            try
+            {
+                if (ccField == null) ccField = slType.GetField("characterController", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                var cc = ccField != null ? ccField.GetValue(sl) as Component : null;
+                if (cc != null) return cc.transform;
+            }
+            catch { }
+            return sl.transform;
+        }
+
+        // runs right before the game moves the body each physics step: add our upward push to that step's movement
+        public static void BeforeGravityStep(ref Vector3 __0)
+        {
+            steps++;
+            if (liftSpeed <= 0) return;
+            float dt = Time.deltaTime;
+            __0.y += liftSpeed * dt;
+            liftSpeed -= liftGravity * dt;
+            if (Time.time - liftStarted > 3f) liftSpeed = 0;
+        }
+
+        // the game snaps you down onto the ground every step while you're close to it ("slope helper");
+        // switch that off while the jump is lifting you
+        public static bool SkipGroundSnap(ref bool __result)
+        {
+            if (liftSpeed <= 0) return true;
+            __result = false;
+            return false;
+        }
+
+        void BlockTeleport()
+        {
+            inst = this;
+            var sl = AccessTools.TypeByName("SmoothLocomotion");
+            if (sl == null) throw new Exception("SmoothLocomotion not found");
+            var post = new HarmonyMethod(typeof(Main).GetMethod("AfterMovementInput", BindingFlags.Static | BindingFlags.Public));
+            int n = 0;
+            foreach (var name in new[] { "UpdateInput", "SetEnableController", "AssignSmoothLocoHand" })
+            {
+                var m = AccessTools.Method(sl, name);
+                if (m != null) { HarmonyInstance.Patch(m, null, post); n++; }
+            }
+            if (n == 0) throw new Exception("movement input code not found");
+            var step = AccessTools.Method(sl, "ApplyGravityAndMovement", new[] { typeof(Vector3) });
+            if (step == null) throw new Exception("movement step not found");
+            HarmonyInstance.Patch(step, new HarmonyMethod(typeof(Main).GetMethod("BeforeGravityStep", BindingFlags.Static | BindingFlags.Public)));
+            var snap = AccessTools.Method(sl, "IsCloseToGround");
+            if (snap != null && snap.ReturnType == typeof(bool)) HarmonyInstance.Patch(snap, new HarmonyMethod(typeof(Main).GetMethod("SkipGroundSnap", BindingFlags.Static | BindingFlags.Public)));
+            else LoggerInstance.Warning("ground snap not found - jumps may stay low");
+        }
+
+        public static void AfterMovementInput(object __instance)
+        {
+            try
+            {
+                if (inst == null || !inst.enabled.Value) return;
+                if (rightHandProp == null) rightHandProp = AccessTools.Property(__instance.GetType(), "RightHand");
+                object hand = rightHandProp != null ? rightHandProp.GetValue(__instance, null) : null;
+                if (hand == null) return;
+                if (teleporterProp == null) teleporterProp = AccessTools.Property(hand.GetType(), "Teleporter");
+                var tp = teleporterProp != null ? teleporterProp.GetValue(hand, null) as Behaviour : null;
+                if (tp != null && tp.enabled) tp.enabled = false;
+            }
+            catch { }
+        }
+
+        void AddBubble()
+        {
+            TabletUILib.TabletUI.Wheel.Toggle("Jump", "Jump", enabled);
+            try { TabletUILib.TabletUI.Wheel.Image("TownshipJump.jump.png", "Jump"); }
+            catch (Exception e) { LoggerInstance.Warning("Jump bubble picture: " + e.GetBaseException().Message + " (using the text label)"); }
+        }
+
+        int checkAt = -1; float startY;
+
+        public override void OnUpdate()
+        {
+            if (checkAt > 0 && Time.frameCount >= checkAt && sl != null)
+            {
+                checkAt = -1;
+                try { LoggerInstance.Msg("  8 frames later: rose " + (Body().position.y - startY).ToString("0.00") + " m (lift left " + liftSpeed.ToString("0.0") + " m/s, movement steps seen " + steps + ")"); } catch { }
+            }
+            bool down = JumpPressed();
+            bool pressed = down && !wasDown;
+            wasDown = down;
+            if (!pressed || !enabled.Value || broken || Time.unscaledTime < nextJump) return;
+            try { TryJump(); }
+            catch (Exception e) { broken = true; LoggerInstance.Warning("Jump stopped working: " + e.GetBaseException().Message); }
+        }
+
+        // the game's own reading of the right A button: SmoothLocomotion.RightHand.Controller.PlayerInput.RawInput.Teleport.State
+        string source = "";
+        bool GameButton()
+        {
+            try
+            {
+                if (sl == null) FindLocomotion();
+                if (sl == null) return false;
+                object o = sl;
+                foreach (var name in new[] { "RightHand", "Controller", "PlayerInput", "RawInput", "Teleport", "State" })
+                {
+                    if (o == null) return false;
+                    var pi = o.GetType().GetProperty(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                    if (pi == null) return false;
+                    o = pi.GetValue(o, null);
+                }
+                return o is bool && (bool)o;
+            }
+            catch { return false; }
+        }
+
+        bool JumpPressed()
+        {
+            bool down = false;
+            if (GameButton()) { down = true; source = "game input"; return true; }
+            // OpenXR (VDXR) and most runtimes: Unity's XR input
+            try
+            {
+                var dev = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
+                bool b;
+                if (dev.isValid && dev.TryGetFeatureValue(UnityEngine.XR.CommonUsages.primaryButton, out b) && b) { down = true; source = "XR input"; }
+            }
+            catch { }
+            // SteamVR: read the game's action bound to A
+            if (!down)
+            {
+                try
+                {
+                    if (!steamLooked) LookSteam();
+                    if (steamGetState != null && (bool)steamGetState.Invoke(steamAction, new[] { steamRight })) { down = true; source = "SteamVR input"; }
+                }
+                catch { steamGetState = null; }
+            }
+            // desktop / testing
+            try { var kb = Keyboard.current; if (kb != null && kb.spaceKey.isPressed) { down = true; source = "keyboard"; } } catch { }
+            return down;
+        }
+
+        void LookSteam()
+        {
+            steamLooked = true;
+            Type actions = null, sources = null;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (actions == null) actions = asm.GetType("Valve.VR.SteamVR_Actions");
+                if (sources == null) sources = asm.GetType("Valve.VR.SteamVR_Input_Sources");
+            }
+            if (actions == null || sources == null) return;
+            var p = actions.GetProperty("a_township_tale_Teleport", BindingFlags.Public | BindingFlags.Static);
+            object act = p != null ? p.GetValue(null, null) : null;
+            if (act == null)
+            {
+                var f = actions.GetField("p_a_township_tale_Teleport", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                act = f != null ? f.GetValue(null) : null;
+            }
+            if (act == null) return;
+            var m = act.GetType().GetMethod("GetState", new[] { sources });
+            if (m == null) return;
+            steamAction = act; steamGetState = m; steamRight = Enum.Parse(sources, "RightHand");
+        }
+
+        void Look()
+        {
+            looked = true;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (playerType == null) playerType = asm.GetType("PlayerController");
+                if (slType == null) slType = asm.GetType("SmoothLocomotion");
+            }
+            if (playerType == null || slType == null) throw new Exception("game's player code not found");
+            var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            currentProp = playerType.GetProperty("Current", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+            velocityField = slType.GetField("velocity", flags);
+            settingsField = slType.GetField("settings", flags);
+            var g = slType.GetProperty("IsGrounded", flags); groundedGetter = g != null ? g.GetGetMethod(true) : null;
+            var e = slType.GetProperty("IsEnabled", flags); enabledGetter = e != null ? e.GetGetMethod(true) : null;
+            if (currentProp == null || velocityField == null || velocityField.FieldType != typeof(Vector3) || groundedGetter == null)
+                throw new Exception("game's movement code changed");
+        }
+
+        Component sl; object slOwner;
+
+        void FindLocomotion()
+        {
+            if (!looked) Look();
+            object player = currentProp.GetValue(null, null);
+            if (player == null) { sl = null; return; }
+            if (ReferenceEquals(player, slOwner) && sl != null) return;
+            slOwner = player;
+            sl = null;
+            var pp = player.GetType().GetProperty("SmoothLocomotion", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            if (pp != null) sl = pp.GetValue(player, null) as Component;
+            if (sl == null) { var comp = player as Component; if (comp != null) sl = comp.GetComponentInChildren(slType, true); }
+        }
+
+        int reports;
+        void Report(string why)
+        {
+            if (reports++ < 6) LoggerInstance.Msg("A pressed (" + source + "): " + why);
+        }
+
+        void TryJump()
+        {
+            FindLocomotion();
+            if (sl == null) { Report("no player movement found"); return; }
+            if (enabledGetter != null && !(bool)enabledGetter.Invoke(sl, null)) { Report("smooth movement is off right now (teleport mode, climbing, riding...)"); return; }
+            if (!(bool)groundedGetter.Invoke(sl, null)) { Report("not on the ground"); return; }
+
+            // gravity the game really uses for the player
+            float g = Mathf.Abs(Physics.gravity.y);
+            try
+            {
+                object settings = settingsField != null ? settingsField.GetValue(sl) : null;
+                if (settings != null)
+                {
+                    if (gravityMult == null) gravityMult = settings.GetType().GetProperty("GravityMultiplier", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                    if (gravityMult != null) g *= Mathf.Max(0.05f, Convert.ToSingle(gravityMult.GetValue(settings, null)));
+                }
+            }
+            catch { }
+            float h = Mathf.Clamp(height.Value, 0.1f, 20f);
+
+            // the game keeps clamping its own velocity to what the body actually did last step, so instead we push
+            // the body up ourselves inside the game's movement step (see BeforeGravityStep). The game's gravity also
+            // pulls while we rise, so start at sqrt(4gh) to still reach h.
+            liftSpeed = Mathf.Sqrt(4f * g * h);
+            liftGravity = g;
+            liftStarted = Time.time;
+            nextJump = Time.unscaledTime + cooldown.Value;
+            if (reports < 6) { Report("jumping at " + liftSpeed.ToString("0.0") + " m/s"); checkAt = Time.frameCount + 8; startY = Body().position.y; }
+        }
+    }
+}

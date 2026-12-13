@@ -1,18 +1,21 @@
 # Griffin's ATT Mod Pack
 
-Seven MelonLoader mods for **A Township Tale** (PC VR), packed for Griffin's server.
+Ten MelonLoader mods for **A Township Tale** (PC VR), packed for Griffin's server.
 
 | Mod | What it does | Keys |
 | --- | --- | --- |
-| **Township Textures** | A texture pack folder, with a Minecraft-style pack menu. Works with ATT texture packs and Minecraft resource packs, including the ground. | **Home** pack menu · **PageUp** next pack · **F6** save textures · **End** report |
+| **Township Textures** | A texture pack folder, with a **Textures** app on the in-game tablet. Works with ATT texture packs and Minecraft resource packs, including the ground. | **Home** opens the app · **PageUp** next pack · **F6** save textures · **End** report |
 | **Township Glow** | Better lighting: bloom, colour grading, ambient occlusion and softer sun shadows. | **F7** on/off · **F8** strength |
 | **Township Tuner** | Performance presets for smoother frame rates. | **F11** next preset |
+| **Township Lag Fix** | Fixes lag in the game and in other mods (fewer world searches, cheaper far lamps and water), plus a lag finder that writes a report of what's slow. | **Scroll Lock** lag finder |
+| **Township Jump** | Jump with the right **A** button. Turn it on or off with the **Jump** bubble on your tablet wheel. | |
+| **Township View Distance** | See further: pick Normal / Far / Very far / Max from the **View** bubble on your tablet wheel. On the server it also lets players see each other from much further away. | |
 | **Holiday Hats** | Gives creatures the game's own Christmas hat. | **PageDown** on/off |
 | **Hearthscreen** 0.4.0 | An in-game TV that shows a web page. Everyone on the server sees the same page. | |
 | **Emberwyrm** 0.4.8 | A hostile fire dragon that guards its lair and attacks players it can see. | |
 | **Township Armory** 0.2.1 | Guns you craft at the workbench, in stages. | |
 
-Textures, Glow, Tuner and Holiday Hats only change your own game. Hearthscreen, Emberwyrm and Township Armory are multiplayer mods: the server needs them too, and every player needs the same version.
+Textures, Glow, Tuner, Lag Fix, Jump and Holiday Hats only change your own game. View Distance works in your own game, and also on the server for seeing players further away. Hearthscreen, Emberwyrm and Township Armory are multiplayer mods: the server needs them too, and every player needs the same version.
 
 ## Get it (players)
 
@@ -29,13 +32,15 @@ You need MelonLoader and [Cheetos Mod Manager](https://github.com/Cheeto35/Cheet
 
 Or install by hand: download the `.dll` files from the [`mods`](mods) folder and put them in `A Township Tale\Mods`.
 
+The tablet apps and bubbles (Textures, Jump, View) use **TabletUILib**, which isn't included here. Without it the mods still work, just without their tablet buttons.
+
 ## Texture packs
 
-Township Textures starts with no packs. Put packs in `A Township Tale\UserData\TexturePacks`: a folder of `.png` files, or a Minecraft resource pack `.zip`. Then press **Home** in game to choose them. New packs show up while the game runs.
+Township Textures starts with no packs. Put packs in `A Township Tale\UserData\TexturePacks`: a folder of `.png` files, or a Minecraft resource pack `.zip`. Then open the **Textures** app on your tablet (or press **Home**) to choose them. New packs show up while the game runs.
 
 ## Build
 
-Township Textures, Glow, Tuner and Holiday Hats are one C# file each in `src`. Build it against the game's `A Township Tale_Data\Managed` DLLs and `MelonLoader\net35\MelonLoader.dll` (net35, Unity 2020.3).
+Township Textures, Glow, Tuner, Lag Fix, Jump, View Distance and Holiday Hats are one C# file each in `src` (Textures and Lag Fix also use `src/Shared/GameMessage.cs`; the tablet mods also reference `TabletUILib.dll`). Build it against the game's `A Township Tale_Data\Managed` DLLs and `MelonLoader\net35\MelonLoader.dll` (net35, Unity 2020.3).
 
 ## Server pack links
 
@@ -47,6 +52,9 @@ For the server launcher's **Server pack** tab (Mod Manager → Server pack → a
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipTextures.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipGlow.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipTuner.dll
+https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/LagFix.dll
+https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipJump.dll
+https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipView.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/HolidayHats.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/Hearthscreen.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/Emberwyrm.dll
