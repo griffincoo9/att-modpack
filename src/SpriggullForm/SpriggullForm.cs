@@ -13,7 +13,7 @@ using HarmonyLib;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.3.0", "Griffin")]
+[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.3.1", "Griffin")]
 [assembly: MelonGame]
 
 namespace SpriggullForm
@@ -23,7 +23,7 @@ namespace SpriggullForm
         MelonPreferences_Entry<string> players;
         MelonPreferences_Entry<bool> on;
         MelonPreferences_Entry<float> size;
-        MelonPreferences_Entry<bool> shrinkMe;
+        MelonPreferences_Entry<bool> shrinkMe, smallMe;
 
         public override void OnInitializeMelon()
         {
@@ -31,7 +31,8 @@ namespace SpriggullForm
             on = c.CreateEntry("Enabled", true, "Show the listed players as Spriggulls");
             players = c.CreateEntry("Players", "griffincoo6", "Player names (comma-separated) shown as a Spriggull");
             size = c.CreateEntry("Size", 1.0f, "1 = head at the player's head height");
-            shrinkMe = c.CreateEntry("SpriggullHeight", true, "If you're on the list: your eyes sit at a Spriggull's height, using the game's own player-height setting (bubble menu and hands keep working)");
+            smallMe = c.CreateEntry("SmallLikeASpriggull", true, "If you're on the list: shrink YOU (view, hands and body) to a real Spriggull's size");
+            shrinkMe = c.CreateEntry("SpriggullHeight", false, "If you're on the list: your eyes sit at a Spriggull's height, using the game's own player-height setting (bubble menu and hands keep working)");
             if (Application.isBatchMode) return;   // server: nothing to draw
             LoggerInstance.Msg("Spriggull Form ready - showing " + players.Value + " as a Spriggull");
         }
@@ -189,15 +190,18 @@ namespace SpriggullForm
         // Spriggull's eye height. Nothing is scaled, so the bubble menu, grabbing and gestures all keep working.
         static float wantEyes = -1f;          // metres above your feet, -1 = leave the game's height alone
         static FieldInfo fxCached, fxFixer, fxCopyTo; static PropertyInfo fxActual; static bool fxLooked, fxPatched;
-        bool heightLogged;
+        bool heightLogged, smallLogged;
 
         void Shrink()
         {
-            // undo the old way of shrinking (scaling the whole rig) if an older version left it scaled
             Bird me = birds.Values.FirstOrDefault(x => x.local && x.player != null);
-            if (me != null && me.player.transform.localScale.x != 1f) me.player.transform.localScale = Vector3.one;
-            if (!fxPatched) PatchHeight();
-            wantEyes = me != null && shrinkMe.Value && on.Value ? Mathf.Clamp(me.restHeight * 0.92f, 0.2f, 1.6f) : -1f;
+            // small: scale your whole VR rig down to a Spriggull's size
+            float want = me != null && smallMe.Value && on.Value ? Mathf.Clamp(me.restHeight / 1.65f, 0.1f, 1f) : 1f;
+            if (me != null && Mathf.Abs(me.player.transform.localScale.x - want) > 0.001f) me.player.transform.localScale = Vector3.one * want;
+            if (want < 0.999f && !smallLogged) { smallLogged = true; LoggerInstance.Msg("Spriggull Form: you are Spriggull-sized now (x" + want.ToString("0.00") + ")"); }
+            // or just lower your eyes with the game's height setting (only if not shrunk)
+            if (!fxPatched && shrinkMe.Value) PatchHeight();
+            wantEyes = me != null && want >= 0.999f && shrinkMe.Value && on.Value ? Mathf.Clamp(me.restHeight * 0.92f, 0.2f, 1.6f) : -1f;
             if (wantEyes > 0 && !heightLogged) { heightLogged = true; LoggerInstance.Msg("Spriggull Form: your eyes are at Spriggull height now (about " + wantEyes.ToString("0.00") + " m up)"); }
         }
 
