@@ -9,10 +9,11 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using HarmonyLib;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.1.2", "Griffin")]
+[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.2.0", "Griffin")]
 [assembly: MelonGame]
 
 namespace SpriggullForm
@@ -30,7 +31,7 @@ namespace SpriggullForm
             on = c.CreateEntry("Enabled", true, "Show the listed players as Spriggulls");
             players = c.CreateEntry("Players", "griffincoo6", "Player names (comma-separated) shown as a Spriggull");
             size = c.CreateEntry("Size", 1.0f, "1 = head at the player's head height");
-            shrinkMe = c.CreateEntry("ShrinkToSpriggullSize", false, "If you're on the list: shrink YOU to a real Spriggull's size (your view, reach and body). Off for now: it stops the bubble menu from opening");
+            shrinkMe = c.CreateEntry("SpriggullHeight", true, "If you're on the list: your eyes sit at a Spriggull's height, using the game's own player-height setting (bubble menu and hands keep working)");
             if (Application.isBatchMode) return;   // server: nothing to draw
             LoggerInstance.Msg("Spriggull Form ready - showing " + players.Value + " as a Spriggull");
         }
@@ -176,26 +177,56 @@ namespace SpriggullForm
             Shrink();
         }
 
-        // ---------------- you, at Spriggull size ----------------
-        // The player object is your whole VR rig (camera, hands, body capsule). Scaling it makes you small for real:
-        // your eyes sit at a Spriggull's eye height and the world looks big. Others see you that size too, since your
-        // head and hands are sent to them where they really are.
-        Transform shrunk; float shrunkScale = 1f; bool shrinkLogged;
+        // ---------------- you, at Spriggull height ----------------
+        // The game already has a player-height adjustment (PlayerHeightFixer): every frame, just before drawing, it
+        // shifts your view and hands up or down. We let it do its work, then set the shift so your eyes end up at a
+        // Spriggull's eye height. Nothing is scaled, so the bubble menu, grabbing and gestures all keep working.
+        static float wantEyes = -1f;          // metres above your feet, -1 = leave the game's height alone
+        static FieldInfo fxCached, fxFixer, fxCopyTo; static PropertyInfo fxActual; static bool fxLooked, fxPatched;
+        bool heightLogged;
+
         void Shrink()
         {
+            // undo the old way of shrinking (scaling the whole rig) if an older version left it scaled
             Bird me = birds.Values.FirstOrDefault(x => x.local && x.player != null);
-            float want = 1f;
-            if (me != null && shrinkMe.Value && on.Value) want = Mathf.Clamp(me.restHeight / 1.65f, 0.1f, 1f);
-            Transform rig = me != null ? me.player.transform : shrunk;
-            if (rig == null) return;
-            if (want >= 0.999f) { if (shrunk != null && shrunk.localScale.x != 1f) shrunk.localScale = Vector3.one; shrunk = null; return; }
-            if (Mathf.Abs(rig.localScale.x - want) > 0.001f) rig.localScale = Vector3.one * want;
-            shrunk = rig; shrunkScale = want;
-            if (!shrinkLogged)
+            if (me != null && me.player.transform.localScale.x != 1f) me.player.transform.localScale = Vector3.one;
+            if (!fxPatched) PatchHeight();
+            wantEyes = me != null && shrinkMe.Value && on.Value ? Mathf.Clamp(me.restHeight * 0.92f, 0.2f, 1.6f) : -1f;
+            if (wantEyes > 0 && !heightLogged) { heightLogged = true; LoggerInstance.Msg("Spriggull Form: your eyes are at Spriggull height now (about " + wantEyes.ToString("0.00") + " m up)"); }
+        }
+
+        void PatchHeight()
+        {
+            fxPatched = true;
+            try
             {
-                shrinkLogged = true;
-                LoggerInstance.Msg("Spriggull Form: you are Spriggull-sized now (x" + want.ToString("0.00") + ", eyes about " + (1.65f * want).ToString("0.00") + " m up)");
+                var t = AccessTools.TypeByName("PlayerHeightFixer");
+                if (t == null) { LoggerInstance.Warning("Spriggull Form: the game's height setting wasn't found - staying full height"); return; }
+                fxCached = AccessTools.Field(t, "cachedTransform"); fxFixer = AccessTools.Field(t, "fixer"); fxCopyTo = AccessTools.Field(t, "copyTo");
+                fxActual = AccessTools.Property(t, "ActualHeightFix");
+                var m = AccessTools.Method(t, "OnPreCull");
+                if (m == null || fxCached == null || fxFixer == null) { LoggerInstance.Warning("Spriggull Form: the game's height setting changed - staying full height"); return; }
+                HarmonyInstance.Patch(m, null, new HarmonyMethod(typeof(Main).GetMethod("AfterHeightFix", BindingFlags.Static | BindingFlags.Public)));
             }
+            catch (Exception e) { LoggerInstance.Warning("Spriggull Form: height - " + e.Message); }
+        }
+
+        public static void AfterHeightFix(object __instance)
+        {
+            if (wantEyes <= 0) return;
+            try
+            {
+                var cached = fxCached.GetValue(__instance) as Transform;     // your real head, as tracked
+                var fixer = fxFixer.GetValue(__instance) as Transform;
+                var copyTo = fxCopyTo != null ? fxCopyTo.GetValue(__instance) as Transform : null;
+                if (cached == null || fixer == null) return;
+                Vector3 head = cached.localPosition;
+                float fix = wantEyes - head.y;                                   // lower everything so eyes sit at wantEyes
+                fixer.localPosition = new Vector3(0, fix, 0);
+                if (copyTo != null) copyTo.localPosition = head + new Vector3(0, fix, 0);
+                if (fxActual != null && fxActual.CanWrite) fxActual.SetValue(null, fix, null);
+            }
+            catch { }
         }
 
         Bird Make(Component pc, string name)
@@ -354,6 +385,7 @@ namespace SpriggullForm
 
         void Remove(Bird b)
         {
+            if (b.local) wantEyes = -1f;
             if (b.local && b.player != null && b.player.transform.localScale.x != 1f) b.player.transform.localScale = Vector3.one;
             foreach (var r in b.hidden) if (r != null) r.enabled = true;
             b.hidden.Clear();
