@@ -21,7 +21,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.9.0", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.9.1", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -2156,8 +2156,9 @@ namespace TownshipTextures
         [MethodImpl(MethodImplOptions.NoInlining)]
         void AddTabletApp()
         {
-            TabletUILib.TabletUI.Wheel.App("Textures", "Textures", TabletHome);
-            try { TabletUILib.TabletUI.Wheel.Image("TownshipTextures.textures.png", "Textures"); } catch { }
+            var mods = GriffinShared.ModsBubble.Get("Griffin.mods.png");      // shared "Mods" bubble on the wheel
+            mods.App("Textures", "Textures", TabletHome);
+            try { mods.Image("TownshipTextures.textures.png", "Textures"); } catch { }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

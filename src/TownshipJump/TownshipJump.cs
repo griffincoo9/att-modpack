@@ -11,7 +11,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.XR;
 
-[assembly: MelonInfo(typeof(TownshipJump.Main), "Township Jump", "1.5.0", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipJump.Main), "Township Jump", "1.5.1", "Griffin")]
 [assembly: MelonGame]
 [assembly: MelonAdditionalDependencies("TabletUILib")]
 
@@ -135,10 +135,11 @@ namespace TownshipJump
 
         void AddBubble()
         {
-            TabletUILib.TabletUI.Wheel.Toggle("Jump", "Jump", enabled);
-            TabletUILib.TabletUI.Wheel.Toggle("Backflip", "Backflip", flipOn);
-            try { TabletUILib.TabletUI.Wheel.Image("TownshipJump.backflip.png", "Backflip"); } catch { }
-            try { TabletUILib.TabletUI.Wheel.Image("TownshipJump.jump.png", "Jump"); }
+            var mods = GriffinShared.ModsBubble.Get("Griffin.mods.png");      // shared "Mods" bubble on the wheel
+            mods.Toggle("Jump", "Jump", enabled);
+            mods.Toggle("Backflip", "Backflip", flipOn);
+            try { mods.Image("TownshipJump.backflip.png", "Backflip"); } catch { }
+            try { mods.Image("TownshipJump.jump.png", "Jump"); }
             catch (Exception e) { LoggerInstance.Warning("Jump bubble picture: " + e.GetBaseException().Message + " (using the text label)"); }
         }
 

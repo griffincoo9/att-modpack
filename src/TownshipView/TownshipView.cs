@@ -14,7 +14,7 @@ using HarmonyLib;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(TownshipView.Main), "Township View Distance", "1.1.1", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipView.Main), "Township View Distance", "1.1.2", "Griffin")]
 [assembly: MelonGame]
 [assembly: MelonAdditionalDependencies("TabletUILib")]
 
@@ -50,7 +50,8 @@ namespace TownshipView
         [MethodImpl(MethodImplOptions.NoInlining)]
         void AddBubble()
         {
-            TabletUILib.TabletUI.Wheel.Bubble("View", "View", b =>
+            var mods = GriffinShared.ModsBubble.Get("Griffin.mods.png");      // shared "Mods" bubble on the wheel
+            mods.Bubble("View", "View", b =>
             {
                 for (int i = 0; i < names.Length; i++)
                 {
@@ -58,7 +59,7 @@ namespace TownshipView
                     b.Action(names[k], names[k], () => SetPreset(k));
                 }
             });
-            try { TabletUILib.TabletUI.Wheel.Image("TownshipView.view.png", "View"); } catch { }
+            try { mods.Image("TownshipView.view.png", "View"); } catch { }
         }
 
         void SetPreset(int i)

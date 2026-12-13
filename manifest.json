@@ -3,7 +3,7 @@
   "files": [
     {
       "filename": "TownshipTextures.dll",
-      "sha256": "32A0B63E7D110D28190A0987494283B7FA39023556EE1E3D7FE23B6E1477409D",
+      "sha256": "1F80523E2F902E587FB3CC1DE8CACDCC36E9F10FA9429CFA3CC8D0342FB0810D",
       "url": "mods/TownshipTextures.dll"
     },
     {
@@ -23,12 +23,12 @@
     },
     {
       "filename": "TownshipJump.dll",
-      "sha256": "9B146CA95AE8C5DCD346BA0382C84A9DF7E020710F3A2BC8CED5ABF098B602A9",
+      "sha256": "63BF957B2A9B9790EDE7B0F967430211D9CB86F74A4B7F29895BDDE4FF3F1209",
       "url": "mods/TownshipJump.dll"
     },
     {
       "filename": "TownshipView.dll",
-      "sha256": "9B5D26BFEB90A7F8BB66C191B4F1656E6F3FEC2774E02005E9211F86630EC540",
+      "sha256": "06437B0FBBC6E69BED9A25ADA2401E1718333680A972CC575C53E699233F45EA",
       "url": "mods/TownshipView.dll"
     },
     {
