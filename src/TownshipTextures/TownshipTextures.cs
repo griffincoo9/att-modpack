@@ -21,7 +21,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.9.1", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.9.2", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -1146,6 +1146,50 @@ namespace TownshipTextures
             }
         }
 
+
+        // ATT's own shaders glow from extra properties (_Emission colour, _AlphaEmission, an emission mask in the
+        // picture's alpha). A borrowed material must have every one of them off, or the whole model lights up.
+        static void NoGlow(Material mat)
+        {
+            if (mat == null) return;
+            mat.DisableKeyword("_EMISSION");
+            try
+            {
+                var sh = mat.shader;
+                int n = sh.GetPropertyCount();
+                for (int i = 0; i < n; i++)
+                {
+                    string name = sh.GetPropertyName(i);
+                    string low = name.ToLowerInvariant();
+                    if (!low.Contains("emis") && !low.Contains("glow") && !low.Contains("illum")) continue;
+                    switch (sh.GetPropertyType(i))
+                    {
+                        case UnityEngine.Rendering.ShaderPropertyType.Color: mat.SetColor(name, Color.black); break;
+                        case UnityEngine.Rendering.ShaderPropertyType.Float:
+                        case UnityEngine.Rendering.ShaderPropertyType.Range: mat.SetFloat(name, 0f); break;
+                        case UnityEngine.Rendering.ShaderPropertyType.Texture: mat.SetTexture(name, Texture2D.blackTexture); break;
+                    }
+                }
+            }
+            catch
+            {
+                foreach (var c in new[] { "_EmissionColor", "_Emission", "_EmisColor", "_AlphaEmission" }) if (mat.HasProperty(c)) mat.SetColor(c, Color.black);
+                if (mat.HasProperty("_EmissionMap")) mat.SetTexture("_EmissionMap", null);
+            }
+        }
+
+        static IEnumerable<string> TexProps(Material mat)
+        {
+            var l = new List<string>();
+            try
+            {
+                var sh = mat.shader; int n = sh.GetPropertyCount();
+                for (int i = 0; i < n; i++) if (sh.GetPropertyType(i) == UnityEngine.Rendering.ShaderPropertyType.Texture) l.Add(sh.GetPropertyName(i));
+            }
+            catch { }
+            return l;
+        }
+
         // A flat-coloured model often has no texture mapping (every point maps to the same spot), so a picture
         // would show as one colour. Give this object its own copy of the model, wrapped around it like a globe.
         readonly List<KeyValuePair<MeshFilter, Mesh>> meshOrig = new List<KeyValuePair<MeshFilter, Mesh>>();
@@ -1371,14 +1415,20 @@ namespace TownshipTextures
                     }
                     var baseMat = biggest.sharedMaterial;
                     var mat = baseMat != null ? new Material(baseMat) : new Material(Shader.Find("Standard"));
-                    if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", Color.black);
-                    if (mat.HasProperty("_EmissionMap")) mat.SetTexture("_EmissionMap", null);
-                    mat.DisableKeyword("_EMISSION");
+                    NoGlow(mat);
                     LoggerInstance.Msg("Township Textures: new model uses " + BaseMatName(baseMat) + " (" + (baseMat != null ? baseMat.shader.name : "Standard") + ") from " + biggest.name);
                     if (rule.picture != null)
                     {
                         var tex = RuleTexture(rule.picture);
                         if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", tex);
+                        // ATT shaders don't all call it _MainTex: put the picture wherever the body's own picture was
+                        var old = baseMat != null && baseMat.HasProperty("_MainTex") ? baseMat.GetTexture("_MainTex") : null;
+                        foreach (var tp in TexProps(mat))
+                        {
+                            var cur = mat.GetTexture(tp);
+                            if (cur != null && old != null && cur == old) mat.SetTexture(tp, tex);
+                            else if (cur != null && (tp == "_Sampler" || tp == "_Albedo" || tp == "_BaseMap" || tp == "_MainTexture")) mat.SetTexture(tp, tex);
+                        }
                         if (mat.HasProperty("_Color")) mat.SetColor("_Color", Color.white);
                     }
                     if (!SkinToSkeleton(owner, go, mesh, mat, rule))
