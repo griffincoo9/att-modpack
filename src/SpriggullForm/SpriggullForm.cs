@@ -12,7 +12,7 @@ using System.Reflection;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.0.0", "Griffin")]
+[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.0.1", "Griffin")]
 [assembly: MelonGame]
 
 namespace SpriggullForm
@@ -99,7 +99,9 @@ namespace SpriggullForm
             public float restHeight = 1f, time, walkBlend;
             public Vector3 lastFeet; public bool hasLast;
             public readonly List<Renderer> hidden = new List<Renderer>();
-            public bool local;
+            public bool local, reported;
+            public Component body;
+            public Transform neck;
         }
         readonly Dictionary<int, Bird> birds = new Dictionary<int, Bird>();
         float nextScan;
@@ -196,6 +198,7 @@ namespace SpriggullForm
             b.head = bones.FirstOrDefault(t => t.name.ToLowerInvariant().StartsWith("head")) ?? bones.FirstOrDefault(t => t.name.ToLowerInvariant().Contains("head"));
             b.wingL = Wing(bones, true); b.wingR = Wing(bones, false);
             b.tipL = Tip(b.wingL); b.tipR = Tip(b.wingR);
+            b.neck = bones.FirstOrDefault(t => t.name.ToLowerInvariant().Contains("neck"));
             b.root.transform.position = Vector3.zero; b.root.transform.rotation = Quaternion.identity; b.root.transform.localScale = Vector3.one;
             if (idle != null) idle.SampleAnimation(b.root, 0f);
             float top = b.head != null ? b.head.position.y : skin.bounds.max.y;
@@ -242,12 +245,53 @@ namespace SpriggullForm
 
         // hide the player's own body: every renderer under them that belongs to the player itself (held items and
         // docked tools are their own network objects, so they stay), except the name above their head
-        static Type entityType; static bool entityLooked;
+        static Type entityType, characterType; static bool entityLooked;
+        static PropertyInfo charHead;
+
+        // the body you see is a separate "PlayerCharacter" object; find the one whose head is this player's head
+        Component BodyOf(Bird b)
+        {
+            if (b.body != null) return b.body;
+            if (characterType == null) return null;
+            var headT = Get(pHead, b.player) as Transform;
+            if (headT == null) return null;
+            Component best = null; float bestD = 1.5f;
+            foreach (var o in UnityEngine.Object.FindObjectsOfType(characterType))
+            {
+                var c = o as Component; if (c == null) continue;
+                var h = Get(charHead, c) as Transform;
+                Vector3 hp = h != null ? h.position : c.transform.position;
+                float d = h == headT ? 0f : Vector3.Distance(hp, headT.position);
+                if (d < bestD) { bestD = d; best = c; }
+            }
+            b.body = best;
+            return best;
+        }
+
         void HideBody(Bird b)
         {
-            if (!entityLooked) { entityLooked = true; foreach (var asm in AppDomain.CurrentDomain.GetAssemblies()) if (entityType == null) entityType = asm.GetType("Alta.Networking.NetworkEntity"); }
-            Component own = entityType != null ? b.player.GetComponentInParent(entityType) : null;
-            foreach (var r in b.player.GetComponentsInChildren<Renderer>(true))
+            if (!entityLooked)
+            {
+                entityLooked = true;
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    if (entityType == null) entityType = asm.GetType("Alta.Networking.NetworkEntity");
+                    if (characterType == null) characterType = asm.GetType("Alta.Character.PlayerCharacter");
+                }
+                if (characterType != null) charHead = characterType.GetProperty("Head", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            }
+            var body = BodyOf(b);
+            int before = b.hidden.Count;
+            HideUnder(b, b.player);
+            if (body != null) HideUnder(b, body);
+            if (!b.reported) { b.reported = true; LoggerInstance.Msg("Spriggull Form: hid " + (b.hidden.Count - before) + " body parts" + (body != null ? " (body: " + body.name + ")" : " (body not found yet)")); }
+            else if (body == null) b.reported = false;
+        }
+
+        void HideUnder(Bird b, Component holder)
+        {
+            Component own = entityType != null ? holder.GetComponentInParent(entityType) : null;
+            foreach (var r in holder.GetComponentsInChildren<Renderer>(true))
             {
                 if (r == null || !r.enabled || b.hidden.Contains(r)) continue;
                 if (b.root != null && r.transform.IsChildOf(b.root.transform)) continue;
@@ -308,15 +352,17 @@ namespace SpriggullForm
             var t = b.root.transform;
             float height = Mathf.Max(0.3f, headT.position.y - feet.y);
             float scale = Mathf.Clamp(height / b.restHeight * Mathf.Clamp(size.Value, 0.2f, 3f), 0.2f, 30f);
-            t.position = feet; t.rotation = Quaternion.LookRotation(fwd.normalized, Vector3.up); t.localScale = Vector3.one * scale;
+            // for you, sit the bird a little behind your eyes so its neck isn't in your view
+            Vector3 back = b.local ? -fwd.normalized * height * 0.22f : Vector3.zero;
+            t.position = feet + back; t.rotation = Quaternion.LookRotation(fwd.normalized, Vector3.up); t.localScale = Vector3.one * scale;
             if (clip != null) clip.SampleAnimation(b.root, clip.length > 0 ? b.time % clip.length : 0f);
 
             // wings reach toward the hands
             Reach(b.wingL, b.tipL, Get(pLeft, b.player) as Component);
             Reach(b.wingR, b.tipR, Get(pRight, b.player) as Component);
 
-            // your own head would sit inside your eyes: shrink just the head for the local player
-            if (b.local && b.head != null) b.head.localScale = Vector3.one * 0.001f;
+            // your own head and neck would sit inside your eyes: fold them away for you only (others see them)
+            if (b.local) { var hide = b.neck ?? b.head; if (hide != null) hide.localScale = Vector3.one * 0.0001f; }
         }
 
         static void Reach(Transform wing, Transform tip, Component hand)
