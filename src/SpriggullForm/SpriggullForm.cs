@@ -14,7 +14,7 @@ using HarmonyLib;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.4.0", "Griffin")]
+[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.5.0", "Griffin")]
 [assembly: MelonGame]
 
 namespace SpriggullForm
@@ -34,6 +34,7 @@ namespace SpriggullForm
             size = c.CreateEntry("Size", 1.0f, "1 = head at the player's head height");
             smallMe = c.CreateEntry("SmallLikeASpriggull", true, "If you're on the list: shrink YOU (view, hands and body) to a real Spriggull's size");
             shrinkMe = c.CreateEntry("SpriggullHeight", false, "If you're on the list: your eyes sit at a Spriggull's height, using the game's own player-height setting (bubble menu and hands keep working)");
+            potionMinutes = c.CreateEntry("PotionMinutes", 5f, "SERVER: how long a Spriggull potion lasts (minutes)");
             inst = this;
             if (Application.isBatchMode) return;   // server: nothing to draw (commands are set up once the server is ready)
             LoggerInstance.Msg("Spriggull Form ready - showing " + players.Value + " as a Spriggull");
@@ -51,11 +52,13 @@ namespace SpriggullForm
 
         void ServerTick()
         {
-            if (serverReady || Time.unscaledTime < nextServerTry) return;
+            if (serverReady) { PotionTick(); return; }
+            if (Time.unscaledTime < nextServerTry) return;
             nextServerTry = Time.unscaledTime + 5f;
             try
             {
                 if (!AddCommands()) return;
+                PatchDrinking();
                 foreach (var n in ServerList()) Announce(n);
                 serverReady = true;
                 LoggerInstance.Msg("Spriggull Form: server ready - use 'spriggull add <name>', 'spriggull remove <name>', 'spriggull list'. Spriggulls: " + (ServerList().Count == 0 ? "none" : string.Join(", ", ServerList().ToArray())));
@@ -72,7 +75,8 @@ namespace SpriggullForm
             return true;
         }
 
-        internal List<string> ServerList() { return players.Value.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); }
+        internal List<string> PermanentList() { return players.Value.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); }
+        internal List<string> ServerList() { var l = PermanentList(); foreach (var k in potionUntil.Keys) if (!l.Contains(k, StringComparer.OrdinalIgnoreCase)) l.Add(k); return l; }
         internal void SaveServerList(List<string> l) { players.Value = string.Join(",", l.ToArray()); MelonPreferences.Save(); }
 
         static readonly HashSet<string> announced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -101,6 +105,158 @@ namespace SpriggullForm
         static bool ServerDecidesInner() { return TabletUILib.ServerMods.Known && (TabletUILib.ServerMods.Has("Spriggull Form") || TabletUILib.ServerMods.Has("SpriggullForm")); }
         [MethodImpl(MethodImplOptions.NoInlining)]
         static bool ServerSaysSpriggull(string name) { try { return TabletUILib.ServerMods.State(Id(name)); } catch { return false; } }
+
+
+        // ---------------- Spriggull potion (server) ----------------
+        // "spriggull potion <player>" puts one of the game's own potion bottles in front of that player, filled with a
+        // Spriggull brew (the game's water with a teal Spriggull tint, no other effects). Whoever drinks it is a
+        // Spriggull for 5 minutes. The server spots the drink by the brew's exact colour.
+        internal static readonly Color BrewColour = new Color(0.31f, 0.78f, 0.74f, 1f);
+        internal readonly Dictionary<string, float> potionUntil = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        internal MelonPreferences_Entry<float> potionMinutes;
+        float nextPotionTick;
+
+        void PotionTick()
+        {
+            if (Time.unscaledTime < nextPotionTick) return;
+            nextPotionTick = Time.unscaledTime + 1f;
+            foreach (var k in potionUntil.Where(kv => Time.unscaledTime >= kv.Value).Select(kv => kv.Key).ToList())
+            {
+                potionUntil.Remove(k);
+                Announce(k);
+                LoggerInstance.Msg("Spriggull Form: " + k + "'s Spriggull potion wore off");
+            }
+        }
+
+        internal void Drank(string name)
+        {
+            float mins = Mathf.Clamp(potionMinutes != null ? potionMinutes.Value : 5f, 0.1f, 600f);
+            potionUntil[name] = Time.unscaledTime + mins * 60f;
+            Announce(name);
+            LoggerInstance.Msg("Spriggull Form: " + name + " drank a Spriggull potion (" + mins.ToString("0.#") + " minutes)");
+        }
+
+        // spot drinks: the player's mouth is a liquid container; the game empties it and applies effects
+        void PatchDrinking()
+        {
+            var t = AccessTools.TypeByName("PlayerDrinkingMouth");
+            var m = t != null ? AccessTools.Method(t, "LiquidAmountChanged") : null;
+            if (m == null) { LoggerInstance.Warning("Spriggull Form: the game's drinking code wasn't found - potions won't work"); return; }
+            HarmonyInstance.Patch(m, new HarmonyMethod(typeof(Main).GetMethod("BeforeMouthChanged", BindingFlags.Static | BindingFlags.Public)));
+        }
+
+        public static void BeforeMouthChanged(object __instance, object __0, int __1, int __2)
+        {
+            try
+            {
+                if (inst == null || __2 <= __1 || __0 == null) return;
+                object content = __0.GetType().GetProperty("ContainedLiquid", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(__0, null);
+                if (content == null) return;
+                object data = content.GetType().GetProperty("Data", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(content, null);
+                if (data == null) return;
+                var c = (Color)data.GetType().GetProperty("ColorTint", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).GetValue(data, null);
+                if (Mathf.Abs(c.r - BrewColour.r) > 0.01f || Mathf.Abs(c.g - BrewColour.g) > 0.01f || Mathf.Abs(c.b - BrewColour.b) > 0.01f) return;
+                var mouth = __instance as Component;
+                string name = inst.PlayerNear(mouth);
+                if (name != null) inst.Drank(name);
+            }
+            catch { }
+        }
+
+        // the player whose mouth this is
+        string PlayerNear(Component mouth)
+        {
+            if (mouth == null) return null;
+            if (!looked) Look();
+            Component pc = pcType != null ? mouth.GetComponentInParent(pcType) : null;
+            if (pc == null && pcType != null)
+            {
+                float best = 1.5f;
+                foreach (var o in UnityEngine.Object.FindObjectsOfType(pcType))
+                {
+                    var c = o as Component; var head = c != null ? Get(pHead, c) as Transform : null;
+                    if (head == null) continue;
+                    float d = Vector3.Distance(head.position, mouth.transform.position);
+                    if (d < best) { best = d; pc = c; }
+                }
+            }
+            return pc != null ? NameOf(pc) : null;
+        }
+
+        internal Component FindPlayer(string name)
+        {
+            if (!looked) Look();
+            if (pcType == null) return null;
+            foreach (var o in UnityEngine.Object.FindObjectsOfType(pcType))
+            {
+                var c = o as Component;
+                if (c != null && string.Equals(NameOf(c), name.Trim(), StringComparison.OrdinalIgnoreCase)) return c;
+            }
+            return null;
+        }
+
+        // put a filled potion bottle in front of a player
+        internal string SpawnPotion(string name)
+        {
+            var pc = FindPlayer(name);
+            if (pc == null) return "No player called " + name + " is on the server";
+            var head = Get(pHead, pc) as Transform;
+            Vector3 fwd = head != null ? head.forward : pc.transform.forward; fwd.y = 0; fwd = fwd.sqrMagnitude > 0.01f ? fwd.normalized : Vector3.forward;
+            Vector3 pos = (head != null ? head.position : pc.transform.position + Vector3.up * 1.4f) + fwd * 0.45f - Vector3.up * 0.25f;
+
+            var asm = pcType.Assembly;
+            var helper = asm.GetType("SpawnHelper"); var spawnDataT = asm.GetType("SpawnData");
+            var entityT = asm.GetType("Alta.Networking.NetworkEntity"); var containerT = asm.GetType("Alta.Liquid.LiquidContainer");
+            var global = asm.GetType("Alta.Liquid.GlobalLiquidContainer"); var defT = asm.GetType("Alta.Liquid.LiquidDefinition");
+            var contentT = asm.GetType("Alta.Liquid.LiquidContent"); var dataT = asm.GetType("Alta.Liquid.LiquidData");
+            if (helper == null || spawnDataT == null || entityT == null || containerT == null || global == null || defT == null || contentT == null || dataT == null) return "The game's spawning or liquid code changed";
+
+            // the player's chunk, so the bottle belongs to where they are
+            var ent = pc.GetComponent(entityT) ?? pc.GetComponentInParent(entityT);
+            object chunk = ent != null ? entityT.GetProperty("Chunk", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).GetValue(ent, null) : null;
+            object spawnData = spawnDataT.GetProperty("Default", BindingFlags.Public | BindingFlags.Static).GetValue(null, null);
+            MethodInfo spawn = helper.GetMethods(BindingFlags.Public | BindingFlags.Static).FirstOrDefault(m =>
+            {
+                if (m.Name != "Spawn") return false; var ps = m.GetParameters();
+                return ps.Length == 6 && ps[0].ParameterType == typeof(uint) && ps[3].ParameterType == typeof(Vector3) && ps[4].ParameterType == typeof(Quaternion);
+            });
+            if (spawn == null || chunk == null) return "Couldn't find where to put the potion";
+            object bottle = spawn.Invoke(null, new object[] { 23644u, spawnData, chunk, pos, Quaternion.identity, null });   // Potion Medium
+            var bottleC = bottle as Component;
+            if (bottleC == null) return "The potion bottle didn't spawn";
+
+            var container = bottleC.GetComponentInChildren(containerT, true);
+            if (container == null) return "The bottle has no room for liquid";
+            // the game's water, tinted Spriggull teal, with no effects
+            object water = null, anyDef = null;
+            foreach (var d in Resources.FindObjectsOfTypeAll(defT))
+            {
+                var dd = defT.GetProperty("Data").GetValue(d, null); if (dd == null) continue;
+                if (anyDef == null) anyDef = d;
+                if (d.name.Equals("Water", StringComparison.OrdinalIgnoreCase) || (water == null && d.name.ToLowerInvariant().Contains("water"))) water = d;
+            }
+            var baseDef = water ?? anyDef;
+            if (baseDef == null) return "The game's liquids weren't found";
+            var baseData = defT.GetProperty("Data").GetValue(baseDef, null);
+            var visual = dataT.GetProperty("LiquidVisual", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).GetValue(baseData, null);
+            var ctor = dataT.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).First(c => c.GetParameters().Length == 5);
+            var ps5 = ctor.GetParameters();
+            object brew = ctor.Invoke(new object[] { visual, Array.CreateInstance(ps5[1].ParameterType.GetElementType(), 0), Array.CreateInstance(ps5[2].ParameterType.GetElementType(), 0), Array.CreateInstance(ps5[3].ParameterType.GetElementType(), 0), BrewColour });
+            object content = Activator.CreateInstance(contentT, true);
+            contentT.GetProperty("Liquid").SetValue(content, baseDef, null);
+            contentT.GetProperty("Data").SetValue(content, brew, null);
+            contentT.GetProperty("IsCustom").SetValue(content, true, null);
+            int size = 100;
+            try { size = Convert.ToInt32(containerT.GetProperty("ContainerSize", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).GetValue(container, null)); } catch { }
+            var fill = global.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.NonPublic).First(m => m.Name == "FillLiquidIntoContainer");
+            var fps = fill.GetParameters();
+            var args = new object[fps.Length];
+            args[0] = content; args[1] = container;
+            if (fps.Length > 2) args[2] = size;
+            if (fps.Length > 3) args[3] = true;
+            fill.Invoke(null, args);
+            return "A Spriggull potion is in front of " + name + ". Drinking it makes them a Spriggull for " + Mathf.Clamp(potionMinutes != null ? potionMinutes.Value : 5f, 0.1f, 600f).ToString("0.#") + " minutes";
+        }
 
         // ---------------- the game's Spriggull ----------------
         GameObject template;            // the prefab root that holds the Animator (never instantiated)
@@ -573,7 +729,7 @@ namespace SpriggullForm
         public static string Add(string player)
         {
             if (Main.inst == null || string.IsNullOrEmpty(player)) return "Give a player name: spriggull add <name>";
-            var l = Main.inst.ServerList();
+            var l = Main.inst.PermanentList();
             if (l.Contains(player, StringComparer.OrdinalIgnoreCase)) return player + " is already a Spriggull";
             l.Add(player.Trim()); Main.inst.SaveServerList(l); Main.Announce(player.Trim());
             return player + " is a Spriggull now";
@@ -583,17 +739,27 @@ namespace SpriggullForm
         public static string Remove(string player)
         {
             if (Main.inst == null || string.IsNullOrEmpty(player)) return "Give a player name: spriggull remove <name>";
-            var l = Main.inst.ServerList();
+            Main.inst.potionUntil.Remove(Main.inst.potionUntil.Keys.FirstOrDefault(k => string.Equals(k, player.Trim(), StringComparison.OrdinalIgnoreCase)) ?? "");
+            var l = Main.inst.PermanentList();
             int n = l.RemoveAll(x => string.Equals(x, player.Trim(), StringComparison.OrdinalIgnoreCase));
-            if (n == 0) return player + " isn't a Spriggull";
+            if (n == 0) { Main.Announce(player.Trim()); return player + " is back to normal (if they were one)"; }
             Main.inst.SaveServerList(l); Main.Announce(player.Trim());
             return player + " is back to normal";
+        }
+
+        [Alta.Console.Command("potion", "Put a Spriggull potion in front of a player: spriggull potion <player name>. Drinking it makes them a Spriggull for 5 minutes")]
+        public static string Potion(string player)
+        {
+            if (Main.inst == null || string.IsNullOrEmpty(player)) return "Give a player name: spriggull potion <name>";
+            try { return Main.inst.SpawnPotion(player); }
+            catch (Exception e) { return "Couldn't make the potion: " + e.GetBaseException().Message; }
         }
 
         [Alta.Console.Command("list", "Who is a Spriggull")]
         public static string List()
         {
             var l = Main.inst != null ? Main.inst.ServerList() : new List<string>();
+            if (Main.inst != null) foreach (var kv in Main.inst.potionUntil) { int i = l.FindIndex(x => string.Equals(x, kv.Key, StringComparison.OrdinalIgnoreCase)); if (i >= 0 && !Main.inst.PermanentList().Contains(kv.Key, StringComparer.OrdinalIgnoreCase)) l[i] = kv.Key + " (potion, " + Mathf.CeilToInt((kv.Value - Time.unscaledTime) / 60f) + " min left)"; }
             return l.Count == 0 ? "Nobody is a Spriggull" : "Spriggulls: " + string.Join(", ", l.ToArray());
         }
     }
