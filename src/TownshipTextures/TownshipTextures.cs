@@ -21,7 +21,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.9.2", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.10.0", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -1247,7 +1247,7 @@ namespace TownshipTextures
         //   object: the whole object whose name contains this is hidden and the new model drawn in its place
         //   then the .obj file, an optional picture, an optional size (1 = same size as the original, the
         //   default) and an optional turn in degrees "x,y,z". Only the look changes: collisions and grabbing stay.
-        class ModelRule { public bool whole; public string target, file, picture; public float size = 1f; public Vector3 turn; }
+        class ModelRule { public bool whole, skin; public string target, file, picture; public float size = 1f; public Vector3 turn; }
         readonly List<ModelRule> modelRules = new List<ModelRule>();
         readonly Dictionary<string, ObjModel> objFiles = new Dictionary<string, ObjModel>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, Mesh> fittedMeshes = new Dictionary<string, Mesh>();
@@ -1268,6 +1268,7 @@ namespace TownshipTextures
                     string head = parts[0].Trim();
                     var rule = new ModelRule();
                     if (head.StartsWith("object:", StringComparison.OrdinalIgnoreCase)) { rule.whole = true; head = head.Substring(7); }
+                    else if (head.StartsWith("skin:", StringComparison.OrdinalIgnoreCase)) { rule.skin = true; head = head.Substring(5); }
                     else if (head.StartsWith("mesh:", StringComparison.OrdinalIgnoreCase)) head = head.Substring(5);
                     else if (head.StartsWith("model:", StringComparison.OrdinalIgnoreCase)) head = head.Substring(6);
                     rule.target = head.Trim();
@@ -1291,7 +1292,7 @@ namespace TownshipTextures
                     }
                     if (rule.target.Length == 0) continue;
                     modelRules.Add(rule);
-                    LoggerInstance.Msg("Township Textures: pack '" + Path.GetFileName(pack) + "' swaps " + (rule.whole ? "object '" : "model '") + rule.target + "' for " + Path.GetFileName(rule.file));
+                    LoggerInstance.Msg("Township Textures: pack '" + Path.GetFileName(pack) + "' swaps " + (rule.whole ? "object '" : rule.skin ? "animated model '" : "model '") + rule.target + "' for " + Path.GetFileName(rule.file));
                 }
         }
 
@@ -1346,13 +1347,83 @@ namespace TownshipTextures
             }
         }
 
+        // skin: an animated model (a creature) swapped for a new one made on the same skeleton. The .obj carries
+        // the bone weights ('bw' lines) and keeps the game's own sub-mesh order, so the game's materials and
+        // animations work unchanged.
+        readonly HashSet<int> skinChecked = new HashSet<int>();
+        readonly List<KeyValuePair<SkinnedMeshRenderer, Mesh>> skinOrig = new List<KeyValuePair<SkinnedMeshRenderer, Mesh>>();
+        readonly Dictionary<string, Mesh> skinMeshes = new Dictionary<string, Mesh>();
+
+        void ApplySkinRules()
+        {
+            bool any = false;
+            foreach (var rule in modelRules) if (rule.skin) { any = true; break; }
+            if (!any) return;
+            foreach (var smr in UnityEngine.Object.FindObjectsOfType<SkinnedMeshRenderer>())
+            {
+                if (smr == null || smr.sharedMesh == null || !skinChecked.Add(smr.GetInstanceID())) continue;
+                var orig = smr.sharedMesh;
+                string meshName = orig.name.Replace(" Instance", "").Trim();
+                foreach (var rule in modelRules)
+                {
+                    if (!rule.skin || !meshName.Equals(rule.target, StringComparison.OrdinalIgnoreCase)) continue;
+                    var mesh = SkinMesh(rule, orig);
+                    if (mesh == null) break;
+                    skinOrig.Add(new KeyValuePair<SkinnedMeshRenderer, Mesh>(smr, orig));
+                    smr.sharedMesh = mesh;
+                    smr.localBounds = mesh.bounds;
+                    if (rule.picture != null) PaintWithPicture(smr, rule);
+                    break;
+                }
+            }
+        }
+
+        Mesh SkinMesh(ModelRule rule, Mesh orig)
+        {
+            string key = rule.file + "|" + orig.GetInstanceID();
+            Mesh mesh;
+            if (skinMeshes.TryGetValue(key, out mesh) && mesh != null) return mesh;
+            var obj = LoadObj(rule.file);
+            if (obj.positions.Count == 0) return null;
+            if (obj.weights.Count != obj.positions.Count) { LoggerInstance.Warning("Township Textures: " + Path.GetFileName(rule.file) + " has no bone weights ('bw' lines), so it can't be an animated model"); skinMeshes[key] = null; return null; }
+            Matrix4x4[] poses = null;
+            try { poses = orig.bindposes; } catch { }
+            if (poses == null || poses.Length == 0) poses = obj.bindposes.ToArray();
+            int bones = poses.Length;
+            if (bones == 0) { LoggerInstance.Warning("Township Textures: no skeleton found for " + orig.name); skinMeshes[key] = null; return null; }
+            foreach (var w in obj.weights)
+                if (w.boneIndex0 >= bones || w.boneIndex1 >= bones || w.boneIndex2 >= bones || w.boneIndex3 >= bones)
+                { LoggerInstance.Warning("Township Textures: " + Path.GetFileName(rule.file) + " uses bones that " + orig.name + " doesn't have"); skinMeshes[key] = null; return null; }
+            mesh = new Mesh { name = Path.GetFileNameWithoutExtension(rule.file) + " (pack model)" };
+            if (obj.positions.Count > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            mesh.vertices = obj.positions.ToArray();
+            if (obj.uvs.Count == obj.positions.Count) mesh.uv = obj.uvs.ToArray();
+            var subs = obj.subStarts.Count > 0 ? obj.subStarts : new List<int> { 0 };
+            mesh.subMeshCount = subs.Count;
+            for (int i = 0; i < subs.Count; i++)
+            {
+                int end = i + 1 < subs.Count ? subs[i + 1] : obj.indices.Count;
+                mesh.SetTriangles(obj.indices.GetRange(subs[i], end - subs[i]), i);
+            }
+            if (obj.normals.Count == obj.positions.Count) mesh.normals = obj.normals.ToArray(); else mesh.RecalculateNormals();
+            mesh.boneWeights = obj.weights.ToArray();
+            mesh.bindposes = poses;
+            mesh.RecalculateBounds();
+            try { mesh.RecalculateTangents(); } catch { }
+            if (subs.Count != orig.subMeshCount) LoggerInstance.Warning("Township Textures: " + Path.GetFileName(rule.file) + " has " + subs.Count + " parts but " + orig.name + " has " + orig.subMeshCount);
+            LoggerInstance.Msg("Township Textures: " + orig.name + " remade from " + Path.GetFileName(rule.file) + " (" + obj.positions.Count + " points, " + bones + " bones)");
+            skinMeshes[key] = mesh;
+            return mesh;
+        }
+
         void ApplyModelRules()
         {
             if (modelRules.Count == 0) return;
             // keep hidden originals hidden (the game can switch them back on)
             foreach (var h in modelHidden) if (h != null && h.enabled) h.enabled = false;
+            ApplySkinRules();
             bool meshRules = false;
-            foreach (var rule in modelRules) if (!rule.whole) { meshRules = true; break; }
+            foreach (var rule in modelRules) if (!rule.whole && !rule.skin) { meshRules = true; break; }
             if (meshRules) foreach (var mf in UnityEngine.Object.FindObjectsOfType<MeshFilter>())
             {
                 if (mf == null || mf.sharedMesh == null || modelTouched.Contains(mf.GetInstanceID())) continue;
@@ -1360,7 +1431,7 @@ namespace TownshipTextures
                 string meshName = mf.sharedMesh.name.Replace(" Instance", "").Trim();
                 foreach (var rule in modelRules)
                 {
-                    if (rule.whole || !meshName.StartsWith(rule.target, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (rule.whole || rule.skin || !meshName.StartsWith(rule.target, StringComparison.OrdinalIgnoreCase)) continue;
                     var mesh = Fitted(rule, mf.sharedMesh.bounds, rule.file + "|" + rule.target + "|" + mf.sharedMesh.GetInstanceID());
                     if (mesh == null) break;
                     modelTouched.Add(mf.GetInstanceID());
@@ -1993,6 +2064,8 @@ namespace TownshipTextures
         {
             foreach (var kv in modelMeshOrig) if (kv.Key != null) { try { kv.Key.sharedMesh = kv.Value; } catch { } }
             modelMeshOrig.Clear(); modelTouched.Clear();
+            foreach (var kv in skinOrig) if (kv.Key != null) { try { kv.Key.sharedMesh = kv.Value; kv.Key.localBounds = kv.Value.bounds; } catch { } }
+            skinOrig.Clear(); skinChecked.Clear(); skinMeshes.Clear();
             meshChecked.Clear(); modelCandSeen.Clear(); objCandSeen.Clear(); pendingCands.Clear(); modelsPending = false;
             foreach (var h in modelHidden) if (h != null) { try { h.enabled = true; } catch { } }
             modelHidden.Clear();
@@ -2882,12 +2955,16 @@ namespace TownshipTextures
         public readonly List<Vector2> uvs = new List<Vector2>();
         public readonly List<Vector3> normals = new List<Vector3>();
         public readonly List<int> indices = new List<int>();
+        public readonly List<int> subStarts = new List<int>();          // where each 'usemtl' group starts in indices
+        public readonly List<BoneWeight> weights = new List<BoneWeight>(); // from 'bw' lines, one per point
+        public readonly List<Matrix4x4> bindposes = new List<Matrix4x4>(); // from 'bp' lines (16 numbers, row by row)
 
         public static ObjModel Parse(string[] lines)
         {
             var ci = System.Globalization.CultureInfo.InvariantCulture;
             var fs = System.Globalization.NumberStyles.Float;
             var v = new List<Vector3>(); var vt = new List<Vector2>(); var vn = new List<Vector3>();
+            var bw = new List<BoneWeight>();
             var m = new ObjModel();
             var map = new Dictionary<string, int>();
             var face = new List<int>();
@@ -2902,6 +2979,25 @@ namespace TownshipTextures
                     case "v": if (a.Length >= 4) v.Add(new Vector3(-float.Parse(a[1], fs, ci), float.Parse(a[2], fs, ci), float.Parse(a[3], fs, ci))); break;
                     case "vt": if (a.Length >= 3) vt.Add(new Vector2(float.Parse(a[1], fs, ci), float.Parse(a[2], fs, ci))); break;
                     case "vn": if (a.Length >= 4) vn.Add(new Vector3(-float.Parse(a[1], fs, ci), float.Parse(a[2], fs, ci), float.Parse(a[3], fs, ci))); break;
+                    case "usemtl":
+                        if (m.subStarts.Count == 0 || m.subStarts[m.subStarts.Count - 1] != m.indices.Count) m.subStarts.Add(m.indices.Count);
+                        break;
+                    case "bw":
+                        if (a.Length >= 9)
+                            bw.Add(new BoneWeight
+                            {
+                                boneIndex0 = int.Parse(a[1], ci), boneIndex1 = int.Parse(a[2], ci), boneIndex2 = int.Parse(a[3], ci), boneIndex3 = int.Parse(a[4], ci),
+                                weight0 = float.Parse(a[5], fs, ci), weight1 = float.Parse(a[6], fs, ci), weight2 = float.Parse(a[7], fs, ci), weight3 = float.Parse(a[8], fs, ci)
+                            });
+                        break;
+                    case "bp":
+                        if (a.Length >= 17)
+                        {
+                            var mx = new Matrix4x4();
+                            for (int k = 0; k < 16; k++) mx[k / 4, k % 4] = float.Parse(a[k + 1], fs, ci);
+                            m.bindposes.Add(mx);
+                        }
+                        break;
                     case "f":
                         face.Clear();
                         for (int i = 1; i < a.Length; i++)
@@ -2917,6 +3013,7 @@ namespace TownshipTextures
                                 m.positions.Add(v[pi]);
                                 if (ti >= 0 && ti < vt.Count) m.uvs.Add(vt[ti]);
                                 if (ni >= 0 && ni < vn.Count) m.normals.Add(vn[ni]);
+                                if (pi < bw.Count) m.weights.Add(bw[pi]);
                                 map[a[i]] = idx;
                             }
                             face.Add(idx);
@@ -2927,6 +3024,8 @@ namespace TownshipTextures
             }
             if (m.uvs.Count != m.positions.Count) m.uvs.Clear();
             if (m.normals.Count != m.positions.Count) m.normals.Clear();
+            if (m.weights.Count != m.positions.Count) m.weights.Clear();
+            if (m.subStarts.Count > 0 && m.subStarts[0] != 0) m.subStarts.Insert(0, 0);
             return m;
         }
 
