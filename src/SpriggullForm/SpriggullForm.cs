@@ -12,7 +12,7 @@ using System.Reflection;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.1.0", "Griffin")]
+[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.1.1", "Griffin")]
 [assembly: MelonGame]
 
 namespace SpriggullForm
@@ -101,7 +101,7 @@ namespace SpriggullForm
             public float restHeight = 1f, time, walkBlend;
             public Vector3 lastFeet; public bool hasLast;
             public readonly List<Renderer> hidden = new List<Renderer>();
-            public bool local, reported;
+            public bool local, reported, firstHideDone;
             public Component body;
             public Transform neck;
         }
@@ -305,15 +305,29 @@ namespace SpriggullForm
                 }
                 if (characterType != null) charHead = characterType.GetProperty("Head", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
             }
+            // only the body object - the player object also holds the bubble menu, tablet and other game UI
             var body = BodyOf(b);
             int before = b.hidden.Count;
-            HideUnder(b, b.player);
-            if (body != null) HideUnder(b, body);
+            if (body != null) HideUnder(b, body, !b.firstHideDone);
+            if (body != null) b.firstHideDone = true;
             if (!b.reported) { b.reported = true; LoggerInstance.Msg("Spriggull Form: hid " + (b.hidden.Count - before) + " body parts" + (body != null ? " (body: " + body.name + ")" : " (body not found yet)")); }
             else if (body == null) b.reported = false;
         }
 
-        void HideUnder(Bird b, Component holder)
+        static readonly string[] keepWords = { "wheel", "bubble", "menu", "tablet", "quickaccess", "ui", "canvas", "button", "icon", "pointer", "teleport", "laser" };
+        static bool IsGameUI(Transform t, Transform stop)
+        {
+            for (; t != null && t != stop; t = t.parent)
+            {
+                string n = t.name.ToLowerInvariant();
+                foreach (var w in keepWords) if (n == w || n.Contains(w + " ") || n.Contains(" " + w) || n.StartsWith(w) || n.EndsWith(w)) return true;
+            }
+            return false;
+        }
+
+        // first pass: the body, clothes and hands as they are now. Later passes: only new clothes/cosmetics
+        // (skinned meshes), so anything the game shows later - bubbles, menus, effects - is left alone.
+        void HideUnder(Bird b, Component holder, bool first)
         {
             Component own = entityType != null ? holder.GetComponentInParent(entityType) : null;
             foreach (var r in holder.GetComponentsInChildren<Renderer>(true))
@@ -321,7 +335,8 @@ namespace SpriggullForm
                 if (r == null || !r.enabled || b.hidden.Contains(r)) continue;
                 if (b.root != null && r.transform.IsChildOf(b.root.transform)) continue;
                 if (!(r is SkinnedMeshRenderer) && !(r is MeshRenderer)) continue;
-                if (IsText(r)) continue;
+                if (!first && !(r is SkinnedMeshRenderer)) continue;
+                if (IsText(r) || IsGameUI(r.transform, holder.transform.parent)) continue;
                 if (entityType != null && own != null)
                 {
                     var e = r.GetComponentInParent(entityType);
