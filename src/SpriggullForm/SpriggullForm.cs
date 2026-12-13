@@ -1,0 +1,330 @@
+// Spriggull Form for A Township Tale (MelonLoader)
+//  Players named in "Players" (default: griffincoo6) look like a big Spriggull to everyone who has this mod:
+//  - the game's own Spriggull model, materials and animations (idle / walk), sized to the player's height
+//  - the Spriggull's wings reach for the player's hands, so waving and grabbing still read naturally
+//  - the player's normal body is hidden; held items, the name above their head and everything else stay
+//  Nothing is sent over the network: every copy of the mod draws the listed players itself, so everyone who should
+//  see it needs the mod (it's in the server mod pack). Grabbing, hitting and moving all work exactly as before.
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using MelonLoader;
+using UnityEngine;
+
+[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.0.0", "Griffin")]
+[assembly: MelonGame]
+
+namespace SpriggullForm
+{
+    public class Main : MelonMod
+    {
+        MelonPreferences_Entry<string> players;
+        MelonPreferences_Entry<bool> on;
+        MelonPreferences_Entry<float> size;
+
+        public override void OnInitializeMelon()
+        {
+            var c = MelonPreferences.CreateCategory("SpriggullForm", "Spriggull Form");
+            on = c.CreateEntry("Enabled", true, "Show the listed players as Spriggulls");
+            players = c.CreateEntry("Players", "griffincoo6", "Player names (comma-separated) shown as a Spriggull");
+            size = c.CreateEntry("Size", 1.0f, "1 = head at the player's head height");
+            if (Application.isBatchMode) return;   // server: nothing to draw
+            LoggerInstance.Msg("Spriggull Form ready - showing " + players.Value + " as a Spriggull");
+        }
+
+        // ---------------- the game's Spriggull ----------------
+        GameObject template;            // the prefab root that holds the Animator (never instantiated)
+        SkinnedMeshRenderer templateSkin;
+        AnimationClip idle, walk;
+        float nextTemplateLook;
+        bool templateLogged;
+
+        bool FindTemplate()
+        {
+            if (template != null) return true;
+            if (Time.unscaledTime < nextTemplateLook) return false;
+            nextTemplateLook = Time.unscaledTime + 5f;
+            SkinnedMeshRenderer best = null;
+            foreach (var smr in Resources.FindObjectsOfTypeAll<SkinnedMeshRenderer>())
+            {
+                if (smr == null || smr.sharedMesh == null) continue;
+                string mn = smr.sharedMesh.name.ToLowerInvariant();
+                if (!mn.StartsWith("spriggull") || mn.Contains("egg")) continue;
+                if (best == null || (mn.Contains("lod0") && !best.sharedMesh.name.ToLowerInvariant().Contains("lod0"))) best = smr;
+            }
+            if (best == null) return false;
+            Animator anim = null;
+            for (var p = best.transform; p != null && anim == null; p = p.parent) anim = p.GetComponent<Animator>();
+            Transform root = anim != null ? anim.transform : best.transform.root;
+            template = root.gameObject; templateSkin = best;
+            // the Spriggull's own clips
+            var clips = new List<AnimationClip>();
+            if (anim != null && anim.runtimeAnimatorController != null) clips.AddRange(anim.runtimeAnimatorController.animationClips);
+            if (clips.Count == 0) clips.AddRange(Resources.FindObjectsOfTypeAll<AnimationClip>().Where(a => a != null && a.name.ToLowerInvariant().Contains("spriggull")));
+            idle = Pick(clips, "idleLooking", "idleStill", "idle");
+            walk = Pick(clips, "walk", "run");
+            if (!templateLogged)
+            {
+                templateLogged = true;
+                LoggerInstance.Msg("Found the game's Spriggull: mesh " + best.sharedMesh.name + ", " + best.bones.Length + " bones, clips: " +
+                                   string.Join(", ", clips.Where(a => a != null).Select(a => a.name).Distinct().ToArray()));
+                LoggerInstance.Msg("Spriggull bones: " + string.Join(" ", template.GetComponentsInChildren<Transform>(true).Select(t => t.name).ToArray()));
+            }
+            return true;
+        }
+
+        static AnimationClip Pick(List<AnimationClip> clips, params string[] names)
+        {
+            foreach (var n in names)
+            {
+                var c = clips.FirstOrDefault(a => a != null && string.Equals(a.name, n, StringComparison.OrdinalIgnoreCase));
+                if (c != null) return c;
+            }
+            foreach (var n in names)
+            {
+                var c = clips.FirstOrDefault(a => a != null && a.name.ToLowerInvariant().Contains(n.ToLowerInvariant()));
+                if (c != null) return c;
+            }
+            return null;
+        }
+
+        // ---------------- one Spriggull per listed player ----------------
+        class Bird
+        {
+            public Component player;                 // PlayerController
+            public GameObject root;                  // copy of the template's bone tree
+            public SkinnedMeshRenderer skin;
+            public Transform head, wingL, wingR, tipL, tipR;
+            public float restHeight = 1f, time, walkBlend;
+            public Vector3 lastFeet; public bool hasLast;
+            public readonly List<Renderer> hidden = new List<Renderer>();
+            public bool local;
+        }
+        readonly Dictionary<int, Bird> birds = new Dictionary<int, Bird>();
+        float nextScan;
+
+        // game reflection
+        Type pcType; PropertyInfo pNetPlayer, pHead, pFeet, pLeft, pRight, pIsLocal; bool looked;
+
+        void Look()
+        {
+            looked = true;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies()) if (pcType == null) pcType = asm.GetType("PlayerController");
+            if (pcType == null) return;
+            var f = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            pNetPlayer = pcType.GetProperty("NetworkPlayer", f);
+            pHead = pcType.GetProperty("Head", f);
+            pFeet = pcType.GetProperty("PlayerFeetPosition", f);
+            pLeft = pcType.GetProperty("LeftController", f);
+            pRight = pcType.GetProperty("RightController", f);
+            pIsLocal = pcType.GetProperty("IsLocalPlayer", f);
+        }
+
+        static object Get(PropertyInfo p, object o) { try { return p != null && o != null ? p.GetValue(o, null) : null; } catch { return null; } }
+
+        string NameOf(Component pc)
+        {
+            object net = Get(pNetPlayer, pc);
+            object info = net != null ? Get(net.GetType().GetProperty("UserInfo", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance), net) : null;
+            if (info != null)
+            {
+                foreach (var n in new[] { "Username", "UserName", "Name", "DisplayName" })
+                {
+                    var p = info.GetType().GetProperty(n); if (p != null && p.PropertyType == typeof(string)) { var s = p.GetValue(info, null) as string; if (!string.IsNullOrEmpty(s)) return s; }
+                    var fi = info.GetType().GetField(n); if (fi != null && fi.FieldType == typeof(string)) { var s = fi.GetValue(info) as string; if (!string.IsNullOrEmpty(s)) return s; }
+                }
+            }
+            return null;
+        }
+
+        public override void OnUpdate()
+        {
+            if (Application.isBatchMode) return;
+            if (Time.unscaledTime < nextScan) return;
+            nextScan = Time.unscaledTime + 2f;
+            try { Scan(); } catch (Exception e) { LoggerInstance.Warning("Spriggull Form: " + e.GetBaseException().Message); nextScan = Time.unscaledTime + 20f; }
+        }
+
+        void Scan()
+        {
+            if (!looked) Look();
+            if (pcType == null) return;
+            var wanted = new HashSet<string>(players.Value.Split(',').Select(s => s.Trim()).Where(s => s.Length > 0), StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<int>();
+            if (on.Value && wanted.Count > 0 && FindTemplate())
+            {
+                foreach (var o in UnityEngine.Object.FindObjectsOfType(pcType))
+                {
+                    var pc = o as Component;
+                    if (pc == null) continue;
+                    string name = NameOf(pc);
+                    if (name == null || !wanted.Contains(name)) continue;
+                    int id = pc.GetInstanceID();
+                    seen.Add(id);
+                    Bird b;
+                    if (!birds.TryGetValue(id, out b) || b.root == null) birds[id] = b = Make(pc, name);
+                    if (b != null) HideBody(b);       // again every scan: new clothes / cosmetics
+                }
+            }
+            foreach (var id in birds.Keys.ToList())
+                if (!seen.Contains(id)) { Remove(birds[id]); birds.Remove(id); }
+        }
+
+        Bird Make(Component pc, string name)
+        {
+            var b = new Bird { player = pc };
+            object loc = Get(pIsLocal, pc); b.local = loc is bool && (bool)loc;
+            // copy the Spriggull's bone tree (just transforms - no game scripts come along)
+            var map = new Dictionary<Transform, Transform>();
+            b.root = Copy(template.transform, null, map);
+            b.root.name = "Spriggull Form (" + name + ")";
+            var src = templateSkin;
+            var go = map.ContainsKey(src.transform) ? map[src.transform].gameObject : b.root;
+            var skin = go.AddComponent<SkinnedMeshRenderer>();
+            skin.sharedMesh = src.sharedMesh;
+            skin.sharedMaterials = src.sharedMaterials;                         // the game's own Spriggull materials
+            skin.bones = src.bones.Select(t => t != null && map.ContainsKey(t) ? map[t] : null).ToArray();
+            skin.rootBone = src.rootBone != null && map.ContainsKey(src.rootBone) ? map[src.rootBone] : b.root.transform;
+            skin.updateWhenOffscreen = true;
+            skin.shadowCastingMode = src.shadowCastingMode; skin.receiveShadows = src.receiveShadows;
+            b.skin = skin;
+            int layer = pc.gameObject.layer; foreach (var t in b.root.GetComponentsInChildren<Transform>(true)) t.gameObject.layer = layer;
+
+            // pose once to measure how tall the bird stands
+            var bones = b.root.GetComponentsInChildren<Transform>(true);
+            b.head = bones.FirstOrDefault(t => t.name.ToLowerInvariant().StartsWith("head")) ?? bones.FirstOrDefault(t => t.name.ToLowerInvariant().Contains("head"));
+            b.wingL = Wing(bones, true); b.wingR = Wing(bones, false);
+            b.tipL = Tip(b.wingL); b.tipR = Tip(b.wingR);
+            b.root.transform.position = Vector3.zero; b.root.transform.rotation = Quaternion.identity; b.root.transform.localScale = Vector3.one;
+            if (idle != null) idle.SampleAnimation(b.root, 0f);
+            float top = b.head != null ? b.head.position.y : skin.bounds.max.y;
+            b.restHeight = Mathf.Max(0.05f, top);
+            LoggerInstance.Msg("Spriggull Form: " + name + " is a Spriggull now" + (b.local ? " (you)" : "") +
+                               " - wings: " + (b.wingL != null ? b.wingL.name : "none") + " / " + (b.wingR != null ? b.wingR.name : "none"));
+            return b;
+        }
+
+        static GameObject Copy(Transform src, Transform parent, Dictionary<Transform, Transform> map)
+        {
+            var go = new GameObject(src.name);
+            var t = go.transform;
+            if (parent != null) t.SetParent(parent, false);
+            t.localPosition = src.localPosition; t.localRotation = src.localRotation; t.localScale = src.localScale;
+            map[src] = t;
+            foreach (Transform ch in src) Copy(ch, t, map);
+            return go;
+        }
+
+        // the top bone of each wing: a bone whose name says wing (or clavicle/shoulder) and left/right
+        static Transform Wing(Transform[] bones, bool left)
+        {
+            Func<string, bool> side = n => left
+                ? (n.Contains("_l_") || n.EndsWith("_l") || n.Contains("left") || n.Contains(".l") || n.Contains("_l_jnt") || n.Contains("l_wing"))
+                : (n.Contains("_r_") || n.EndsWith("_r") || n.Contains("right") || n.Contains(".r") || n.Contains("_r_jnt") || n.Contains("r_wing"));
+            foreach (var key in new[] { "wing", "clavicle", "shoulder", "arm" })
+            {
+                var c = bones.Where(t => { var n = t.name.ToLowerInvariant(); return n.Contains(key) && side(n); }).ToList();
+                if (c.Count == 0) continue;
+                // the one nearest the body (fewest parents)
+                return c.OrderBy(t => Depth(t)).First();
+            }
+            return null;
+        }
+        static int Depth(Transform t) { int d = 0; for (; t != null; t = t.parent) d++; return d; }
+        static Transform Tip(Transform w)
+        {
+            if (w == null) return null;
+            Transform best = w; int bd = 0;
+            foreach (var t in w.GetComponentsInChildren<Transform>(true)) { int d = Depth(t); if (d > bd) { bd = d; best = t; } }
+            return best == w ? null : best;
+        }
+
+        // hide the player's own body: every renderer under them that belongs to the player itself (held items and
+        // docked tools are their own network objects, so they stay), except the name above their head
+        static Type entityType; static bool entityLooked;
+        void HideBody(Bird b)
+        {
+            if (!entityLooked) { entityLooked = true; foreach (var asm in AppDomain.CurrentDomain.GetAssemblies()) if (entityType == null) entityType = asm.GetType("Alta.Networking.NetworkEntity"); }
+            Component own = entityType != null ? b.player.GetComponentInParent(entityType) : null;
+            foreach (var r in b.player.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == null || !r.enabled || b.hidden.Contains(r)) continue;
+                if (b.root != null && r.transform.IsChildOf(b.root.transform)) continue;
+                if (!(r is SkinnedMeshRenderer) && !(r is MeshRenderer)) continue;
+                if (IsText(r)) continue;
+                if (entityType != null && own != null)
+                {
+                    var e = r.GetComponentInParent(entityType);
+                    if (e != null && e != own) continue;     // an item the player holds or carries
+                }
+                r.enabled = false; b.hidden.Add(r);
+            }
+        }
+        static bool IsText(Renderer r)
+        {
+            foreach (var c in r.GetComponents<Component>()) { if (c == null) continue; var n = c.GetType().Name; if (n.Contains("TextMesh") || n.Contains("TMP_") || n.Contains("Text")) return true; }
+            var nm = r.gameObject.name.ToLowerInvariant();
+            return nm.Contains("name") || nm.Contains("label");
+        }
+
+        void Remove(Bird b)
+        {
+            foreach (var r in b.hidden) if (r != null) r.enabled = true;
+            b.hidden.Clear();
+            if (b.root != null) UnityEngine.Object.Destroy(b.root);
+        }
+
+        // ---------------- every frame: follow the player, animate, reach for the hands ----------------
+        public override void OnLateUpdate()
+        {
+            if (Application.isBatchMode || birds.Count == 0) return;
+            foreach (var b in birds.Values)
+            {
+                try { Pose(b); } catch { }
+            }
+        }
+
+        void Pose(Bird b)
+        {
+            if (b.player == null || b.root == null) return;
+            var headT = Get(pHead, b.player) as Transform;
+            object feetO = Get(pFeet, b.player);
+            if (headT == null || !(feetO is Vector3)) return;
+            Vector3 feet = (Vector3)feetO;
+
+            // walking or standing
+            float speed = 0f;
+            if (b.hasLast && Time.deltaTime > 0) { var d = feet - b.lastFeet; d.y = 0; speed = d.magnitude / Time.deltaTime; }
+            b.lastFeet = feet; b.hasLast = true;
+            b.walkBlend = Mathf.MoveTowards(b.walkBlend, speed > 0.4f ? 1f : 0f, Time.deltaTime * 4f);
+            var clip = b.walkBlend > 0.5f && walk != null ? walk : idle;
+            float rate = clip == walk ? Mathf.Clamp(speed / 1.6f, 0.6f, 2.2f) : 1f;
+            b.time += Time.deltaTime * rate;
+
+            // place: feet on the ground, facing where the head faces, head at the player's head height
+            Vector3 fwd = headT.forward; fwd.y = 0;
+            if (fwd.sqrMagnitude < 0.01f) fwd = b.root.transform.forward;
+            var t = b.root.transform;
+            float height = Mathf.Max(0.3f, headT.position.y - feet.y);
+            float scale = Mathf.Clamp(height / b.restHeight * Mathf.Clamp(size.Value, 0.2f, 3f), 0.2f, 30f);
+            t.position = feet; t.rotation = Quaternion.LookRotation(fwd.normalized, Vector3.up); t.localScale = Vector3.one * scale;
+            if (clip != null) clip.SampleAnimation(b.root, clip.length > 0 ? b.time % clip.length : 0f);
+
+            // wings reach toward the hands
+            Reach(b.wingL, b.tipL, Get(pLeft, b.player) as Component);
+            Reach(b.wingR, b.tipR, Get(pRight, b.player) as Component);
+
+            // your own head would sit inside your eyes: shrink just the head for the local player
+            if (b.local && b.head != null) b.head.localScale = Vector3.one * 0.001f;
+        }
+
+        static void Reach(Transform wing, Transform tip, Component hand)
+        {
+            if (wing == null || tip == null || hand == null) return;
+            Vector3 from = tip.position - wing.position, to = hand.transform.position - wing.position;
+            if (from.sqrMagnitude < 1e-6f || to.sqrMagnitude < 1e-6f) return;
+            wing.rotation = Quaternion.FromToRotation(from, to) * wing.rotation;
+        }
+    }
+}

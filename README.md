@@ -1,6 +1,6 @@
 # Griffin's ATT Mod Pack
 
-Ten MelonLoader mods for **A Township Tale** (PC VR), packed for Griffin's server.
+Eleven MelonLoader mods for **A Township Tale** (PC VR), packed for Griffin's server.
 
 | Mod | What it does | Keys |
 | --- | --- | --- |
@@ -10,6 +10,7 @@ Ten MelonLoader mods for **A Township Tale** (PC VR), packed for Griffin's serve
 | **Township Lag Fix** | Fixes lag in the game and in other mods (fewer world searches, cheaper far lamps and water), plus a lag finder that writes a report of what's slow. | **Scroll Lock** lag finder |
 | **Township Jump** | Jump with the right **A** button. Turn it on or off with the **Jump** bubble on your tablet wheel. | |
 | **Township View Distance** | See further: pick Normal / Far / Very far / Max from the **View** bubble on your tablet wheel. On the server it also lets players see each other from much further away. | |
+| **Spriggull Form** | Griffin (griffincoo6) shows up as a big Spriggull, using the game's own Spriggull model and animations; its wings follow his hands. Everyone needs the mod to see it. | |
 | **Holiday Hats** | Gives creatures the game's own Christmas hat. | **PageDown** on/off |
 | **Hearthscreen** 0.4.0 | An in-game TV that shows a web page. Everyone on the server sees the same page. | |
 | **Emberwyrm** 0.4.8 | A hostile fire dragon that guards its lair and attacks players it can see. | |
@@ -40,7 +41,7 @@ Township Textures starts with no packs. Put packs in `A Township Tale\UserData\T
 
 ## Build
 
-Township Textures, Glow, Tuner, Lag Fix, Jump, View Distance and Holiday Hats are one C# file each in `src` (Textures and Lag Fix also use `src/Shared/GameMessage.cs`; the tablet mods also reference `TabletUILib.dll`). Build it against the game's `A Township Tale_Data\Managed` DLLs and `MelonLoader\net35\MelonLoader.dll` (net35, Unity 2020.3).
+Township Textures, Glow, Tuner, Lag Fix, Jump, View Distance, Spriggull Form and Holiday Hats are one C# file each in `src` (Textures and Lag Fix also use `src/Shared/GameMessage.cs`; the tablet mods also reference `TabletUILib.dll`). Build it against the game's `A Township Tale_Data\Managed` DLLs and `MelonLoader\net35\MelonLoader.dll` (net35, Unity 2020.3).
 
 ## Server pack links
 
@@ -55,6 +56,7 @@ https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipTune
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/LagFix.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipJump.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipView.dll
+https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/SpriggullForm.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/HolidayHats.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/Hearthscreen.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/Emberwyrm.dll

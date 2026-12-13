@@ -32,6 +32,11 @@
       "url": "mods/TownshipView.dll"
     },
     {
+      "filename": "SpriggullForm.dll",
+      "sha256": "AB696D05B4C0422A99A610CBACA1170F9DC2DD64B31FD828B0AF000A8EA026FB",
+      "url": "mods/SpriggullForm.dll"
+    },
+    {
       "filename": "HolidayHats.dll",
       "sha256": "15A95961CC624273505D205A0FEEED79F3C969A8F88CD9BA6344DEA03F35314C",
       "url": "mods/HolidayHats.dll"
