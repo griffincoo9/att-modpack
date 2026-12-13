@@ -37,6 +37,11 @@
       "url": "mods/SpriggullForm.dll"
     },
     {
+      "filename": "CaveOreVeins.dll",
+      "sha256": "075D4508CE3D9F8ED7B922767B25F8FA08645594DB6DD0816DB68933DD3C6603",
+      "url": "mods/CaveOreVeins.dll"
+    },
+    {
       "filename": "HolidayHats.dll",
       "sha256": "15A95961CC624273505D205A0FEEED79F3C969A8F88CD9BA6344DEA03F35314C",
       "url": "mods/HolidayHats.dll"
