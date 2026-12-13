@@ -21,7 +21,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.10.0", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.10.1", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -1353,6 +1353,7 @@ namespace TownshipTextures
         readonly HashSet<int> skinChecked = new HashSet<int>();
         readonly List<KeyValuePair<SkinnedMeshRenderer, Mesh>> skinOrig = new List<KeyValuePair<SkinnedMeshRenderer, Mesh>>();
         readonly Dictionary<string, Mesh> skinMeshes = new Dictionary<string, Mesh>();
+        readonly HashSet<int> skinMade = new HashSet<int>();
 
         void ApplySkinRules()
         {
@@ -1363,6 +1364,7 @@ namespace TownshipTextures
             {
                 if (smr == null || smr.sharedMesh == null || !skinChecked.Add(smr.GetInstanceID())) continue;
                 var orig = smr.sharedMesh;
+                if (skinMade.Contains(orig.GetInstanceID())) continue;     // already a pack model (copied by another mod)
                 string meshName = orig.name.Replace(" Instance", "").Trim();
                 foreach (var rule in modelRules)
                 {
@@ -1394,7 +1396,7 @@ namespace TownshipTextures
             foreach (var w in obj.weights)
                 if (w.boneIndex0 >= bones || w.boneIndex1 >= bones || w.boneIndex2 >= bones || w.boneIndex3 >= bones)
                 { LoggerInstance.Warning("Township Textures: " + Path.GetFileName(rule.file) + " uses bones that " + orig.name + " doesn't have"); skinMeshes[key] = null; return null; }
-            mesh = new Mesh { name = Path.GetFileNameWithoutExtension(rule.file) + " (pack model)" };
+            mesh = new Mesh { name = orig.name };      // same name, so mods that look for this creature's model still find it
             if (obj.positions.Count > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
             mesh.vertices = obj.positions.ToArray();
             if (obj.uvs.Count == obj.positions.Count) mesh.uv = obj.uvs.ToArray();
@@ -1413,6 +1415,7 @@ namespace TownshipTextures
             if (subs.Count != orig.subMeshCount) LoggerInstance.Warning("Township Textures: " + Path.GetFileName(rule.file) + " has " + subs.Count + " parts but " + orig.name + " has " + orig.subMeshCount);
             LoggerInstance.Msg("Township Textures: " + orig.name + " remade from " + Path.GetFileName(rule.file) + " (" + obj.positions.Count + " points, " + bones + " bones)");
             skinMeshes[key] = mesh;
+            skinMade.Add(mesh.GetInstanceID());
             return mesh;
         }
 
@@ -2065,7 +2068,7 @@ namespace TownshipTextures
             foreach (var kv in modelMeshOrig) if (kv.Key != null) { try { kv.Key.sharedMesh = kv.Value; } catch { } }
             modelMeshOrig.Clear(); modelTouched.Clear();
             foreach (var kv in skinOrig) if (kv.Key != null) { try { kv.Key.sharedMesh = kv.Value; kv.Key.localBounds = kv.Value.bounds; } catch { } }
-            skinOrig.Clear(); skinChecked.Clear(); skinMeshes.Clear();
+            skinOrig.Clear(); skinChecked.Clear(); skinMeshes.Clear(); skinMade.Clear();
             meshChecked.Clear(); modelCandSeen.Clear(); objCandSeen.Clear(); pendingCands.Clear(); modelsPending = false;
             foreach (var h in modelHidden) if (h != null) { try { h.enabled = true; } catch { } }
             modelHidden.Clear();
