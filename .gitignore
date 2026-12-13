@@ -12,3 +12,6 @@ _Dump/
 
 # the mod pack itself
 !mods/*.dll
+
+# our own icons
+!src/*/*.png
