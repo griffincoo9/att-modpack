@@ -12,7 +12,7 @@ using System.Reflection;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.1.1", "Griffin")]
+[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.1.2", "Griffin")]
 [assembly: MelonGame]
 
 namespace SpriggullForm
@@ -30,7 +30,7 @@ namespace SpriggullForm
             on = c.CreateEntry("Enabled", true, "Show the listed players as Spriggulls");
             players = c.CreateEntry("Players", "griffincoo6", "Player names (comma-separated) shown as a Spriggull");
             size = c.CreateEntry("Size", 1.0f, "1 = head at the player's head height");
-            shrinkMe = c.CreateEntry("SpriggullSized", true, "If you're on the list: shrink YOU to a real Spriggull's size (your view, reach and body), so the world looks big");
+            shrinkMe = c.CreateEntry("ShrinkToSpriggullSize", false, "If you're on the list: shrink YOU to a real Spriggull's size (your view, reach and body). Off for now: it stops the bubble menu from opening");
             if (Application.isBatchMode) return;   // server: nothing to draw
             LoggerInstance.Msg("Spriggull Form ready - showing " + players.Value + " as a Spriggull");
         }
