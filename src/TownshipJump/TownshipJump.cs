@@ -11,7 +11,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.XR;
 
-[assembly: MelonInfo(typeof(TownshipJump.Main), "Township Jump", "1.4.1", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipJump.Main), "Township Jump", "1.5.0", "Griffin")]
 [assembly: MelonGame]
 [assembly: MelonAdditionalDependencies("TabletUILib")]
 
@@ -22,6 +22,8 @@ namespace TownshipJump
         MelonPreferences_Entry<bool> enabled;
         MelonPreferences_Entry<float> height;
         MelonPreferences_Entry<float> cooldown;
+        MelonPreferences_Entry<bool> flipOn;
+        MelonPreferences_Entry<float> flipTime;
 
         // game types, found by name so a game update can't crash the mod
         Type playerType, slType;
@@ -43,6 +45,8 @@ namespace TownshipJump
             enabled = c.CreateEntry("Enabled", true, "Jumping on");
             height = c.CreateEntry("JumpHeight", 1.0f, "Jump height in metres");
             cooldown = c.CreateEntry("Cooldown", 0.35f, "Seconds between jumps");
+            flipOn = c.CreateEntry("Backflip", true, "Press A again in the air to do a backflip");
+            flipTime = c.CreateEntry("BackflipSeconds", 0.7f, "How long one backflip takes");
 
             try { BlockTeleport(); }
             catch (Exception e) { LoggerInstance.Warning("Couldn't switch off A-button teleport: " + e.GetBaseException().Message); }
@@ -132,6 +136,8 @@ namespace TownshipJump
         void AddBubble()
         {
             TabletUILib.TabletUI.Wheel.Toggle("Jump", "Jump", enabled);
+            TabletUILib.TabletUI.Wheel.Toggle("Backflip", "Backflip", flipOn);
+            try { TabletUILib.TabletUI.Wheel.Image("TownshipJump.backflip.png", "Backflip"); } catch { }
             try { TabletUILib.TabletUI.Wheel.Image("TownshipJump.jump.png", "Jump"); }
             catch (Exception e) { LoggerInstance.Warning("Jump bubble picture: " + e.GetBaseException().Message + " (using the text label)"); }
         }
@@ -148,7 +154,14 @@ namespace TownshipJump
             bool down = JumpPressed();
             bool pressed = down && !wasDown;
             wasDown = down;
-            if (!pressed || !enabled.Value || broken || Time.unscaledTime < nextJump) return;
+            if (!pressed || !enabled.Value || broken) return;
+            // second press while still in the air from our jump = backflip
+            if (flipOn.Value && !flipping && jumpedAt > 0 && Time.unscaledTime - jumpedAt > 0.08f && Time.unscaledTime - jumpedAt < 1.2f && !OnGround())
+            {
+                try { StartFlip(); } catch (Exception e) { LoggerInstance.Warning("Backflip: " + e.GetBaseException().Message); }
+                return;
+            }
+            if (Time.unscaledTime < nextJump) return;
             try { TryJump(); }
             catch (Exception e) { broken = true; LoggerInstance.Warning("Jump stopped working: " + e.GetBaseException().Message); }
         }
@@ -264,6 +277,69 @@ namespace TownshipJump
             if (reports++ < 6) LoggerInstance.Msg("A pressed (" + source + "): " + why);
         }
 
+
+        // ---------------- backflip ----------------
+        // Spins your whole VR rig backwards once around your head (so your head stays where it is), then puts you
+        // back exactly upright facing the same way. A small extra lift gives you the hang time for it.
+        float jumpedAt = -1;
+        bool flipping; float flipT, flipApplied; Vector3 flipAxis; Quaternion flipStartRot; Transform flipRig;
+        PropertyInfo camProp;
+
+        bool OnGround()
+        {
+            try { FindLocomotion(); return sl != null && (bool)groundedGetter.Invoke(sl, null); } catch { return true; }
+        }
+
+        Transform Eyes(object player)
+        {
+            if (camProp == null) camProp = player.GetType().GetProperty("Camera", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            var cam = camProp != null ? camProp.GetValue(player, null) as Camera : null;
+            return cam != null ? cam.transform : (Camera.main != null ? Camera.main.transform : null);
+        }
+
+        void StartFlip()
+        {
+            if (!looked) Look();
+            var player = currentProp.GetValue(null, null) as Component;
+            if (player == null) return;
+            var eyes = Eyes(player);
+            if (eyes == null) return;
+            Vector3 fwd = eyes.forward; fwd.y = 0;
+            if (fwd.sqrMagnitude < 0.01f) fwd = player.transform.forward;
+            flipAxis = Vector3.Cross(Vector3.up, fwd.normalized);     // your right
+            flipRig = player.transform; flipStartRot = flipRig.rotation;
+            flipT = 0; flipApplied = 0; flipping = true;
+            liftSpeed = Mathf.Max(liftSpeed, 2.5f); liftStarted = Time.time;   // a little extra air time
+            if (reports < 6) Report("backflip!");
+        }
+
+        public override void OnLateUpdate()
+        {
+            if (!flipping) return;
+            try
+            {
+                if (flipRig == null) { flipping = false; return; }
+                var eyes = Eyes(flipRig);
+                Vector3 pivot = eyes != null ? eyes.position : flipRig.position;
+                float dur = Mathf.Clamp(flipTime.Value, 0.3f, 3f);
+                flipT += Time.deltaTime;
+                float k = Mathf.Clamp01(flipT / dur);
+                float eased = k * k * (3f - 2f * k);                     // start and end gently
+                float target = -360f * eased;                             // negative = head goes back
+                flipRig.RotateAround(pivot, flipAxis, target - flipApplied);
+                flipApplied = target;
+                if (k >= 1f)
+                {
+                    // land exactly upright, head where it is now
+                    Vector3 before = eyes != null ? eyes.position : flipRig.position;
+                    flipRig.rotation = flipStartRot;
+                    if (eyes != null) flipRig.position += before - eyes.position;
+                    flipping = false;
+                }
+            }
+            catch { flipping = false; if (flipRig != null) flipRig.rotation = flipStartRot; }
+        }
+
         void TryJump()
         {
             FindLocomotion();
@@ -292,6 +368,7 @@ namespace TownshipJump
             liftGravity = g;
             liftStarted = Time.time;
             nextJump = Time.unscaledTime + cooldown.Value;
+            jumpedAt = Time.unscaledTime;
             if (reports < 6) { Report("jumping at " + liftSpeed.ToString("0.0") + " m/s"); checkAt = Time.frameCount + 8; startY = Body().position.y; }
         }
     }

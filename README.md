@@ -8,7 +8,7 @@ Eleven MelonLoader mods for **A Township Tale** (PC VR), packed for Griffin's se
 | **Township Glow** | Better lighting: bloom, colour grading, ambient occlusion and softer sun shadows. | **F7** on/off · **F8** strength |
 | **Township Tuner** | Performance presets for smoother frame rates. | **F11** next preset |
 | **Township Lag Fix** | Fixes lag in the game and in other mods (fewer world searches, cheaper far lamps and water), plus a lag finder that writes a report of what's slow. | **Scroll Lock** lag finder |
-| **Township Jump** | Jump with the right **A** button. Turn it on or off with the **Jump** bubble on your tablet wheel. | |
+| **Township Jump** | Jump with the right **A** button; press **A** again in the air for a backflip. Turn each on or off with the **Jump** and **Backflip** bubbles on your tablet wheel. | |
 | **Township View Distance** | See further: pick Normal / Far / Very far / Max from the **View** bubble on your tablet wheel. On the server it also lets players see each other from much further away. | |
 | **Spriggull Form** | Griffin (griffincoo6) shows up as a big Spriggull, using the game's own Spriggull model and animations; its wings follow his hands. Everyone needs the mod to see it. | |
 | **Holiday Hats** | Gives creatures the game's own Christmas hat. | **PageDown** on/off |
