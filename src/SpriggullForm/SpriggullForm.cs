@@ -9,11 +9,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.3.1", "Griffin")]
+[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.4.0", "Griffin")]
 [assembly: MelonGame]
 
 namespace SpriggullForm
@@ -33,9 +34,73 @@ namespace SpriggullForm
             size = c.CreateEntry("Size", 1.0f, "1 = head at the player's head height");
             smallMe = c.CreateEntry("SmallLikeASpriggull", true, "If you're on the list: shrink YOU (view, hands and body) to a real Spriggull's size");
             shrinkMe = c.CreateEntry("SpriggullHeight", false, "If you're on the list: your eyes sit at a Spriggull's height, using the game's own player-height setting (bubble menu and hands keep working)");
-            if (Application.isBatchMode) return;   // server: nothing to draw
+            inst = this;
+            if (Application.isBatchMode) return;   // server: nothing to draw (commands are set up once the server is ready)
             LoggerInstance.Msg("Spriggull Form ready - showing " + players.Value + " as a Spriggull");
         }
+
+
+        // ---------------- "spriggull" console command (server) ----------------
+        //   spriggull add <player>     make someone a Spriggull for everyone
+        //   spriggull remove <player>  turn them back
+        //   spriggull list             who is a Spriggull
+        // The server keeps the list (in its own Players setting) and tells every player's game through TabletUILib,
+        // so on a server with this mod the server's list is what everyone sees.
+        internal static Main inst;
+        bool serverReady; float nextServerTry;
+
+        void ServerTick()
+        {
+            if (serverReady || Time.unscaledTime < nextServerTry) return;
+            nextServerTry = Time.unscaledTime + 5f;
+            try
+            {
+                if (!AddCommands()) return;
+                foreach (var n in ServerList()) Announce(n);
+                serverReady = true;
+                LoggerInstance.Msg("Spriggull Form: server ready - use 'spriggull add <name>', 'spriggull remove <name>', 'spriggull list'. Spriggulls: " + (ServerList().Count == 0 ? "none" : string.Join(", ", ServerList().ToArray())));
+            }
+            catch (Exception e) { LoggerInstance.Warning("Spriggull Form (server): " + e.GetBaseException().Message); nextServerTry = Time.unscaledTime + 30f; }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static bool AddCommands()
+        {
+            var coll = Alta.Console.CommandService.CommandCollection;
+            if (coll == null) return false;
+            coll.Collect(typeof(SpriggullCommands).Assembly);
+            return true;
+        }
+
+        internal List<string> ServerList() { return players.Value.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); }
+        internal void SaveServerList(List<string> l) { players.Value = string.Join(",", l.ToArray()); MelonPreferences.Save(); }
+
+        static readonly HashSet<string> announced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        internal static string Id(string name) { return "SpriggullForm.is." + name.Trim().ToLowerInvariant(); }
+
+        // a per-name on/off the server shares with every player's game
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void Announce(string name)
+        {
+            if (announced.Add(name))
+            {
+                string n = name;
+                TabletUILib.ServerMods.Toggle(Id(n), p => inst != null && inst.ServerList().Contains(n, StringComparer.OrdinalIgnoreCase), (p, v) => { });
+            }
+            try { typeof(TabletUILib.ServerMods).GetMethod("SyncAll", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).Invoke(null, null); } catch { }
+        }
+
+        // client side
+        static bool tuiMissing;
+        static bool ServerDecides()
+        {
+            if (tuiMissing) return false;
+            try { return ServerDecidesInner(); } catch { tuiMissing = true; return false; }
+        }
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static bool ServerDecidesInner() { return TabletUILib.ServerMods.Known && (TabletUILib.ServerMods.Has("Spriggull Form") || TabletUILib.ServerMods.Has("SpriggullForm")); }
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static bool ServerSaysSpriggull(string name) { try { return TabletUILib.ServerMods.State(Id(name)); } catch { return false; } }
 
         // ---------------- the game's Spriggull ----------------
         GameObject template;            // the prefab root that holds the Animator (never instantiated)
@@ -152,7 +217,7 @@ namespace SpriggullForm
 
         public override void OnUpdate()
         {
-            if (Application.isBatchMode) return;
+            if (Application.isBatchMode) { ServerTick(); return; }
             if (Time.unscaledTime < nextScan) return;
             nextScan = Time.unscaledTime + 2f;
             try { Scan(); } catch (Exception e) { LoggerInstance.Warning("Spriggull Form: " + e.GetBaseException().Message); nextScan = Time.unscaledTime + 20f; }
@@ -164,14 +229,16 @@ namespace SpriggullForm
             if (pcType == null) return;
             var wanted = new HashSet<string>(players.Value.Split(',').Select(s => s.Trim()).Where(s => s.Length > 0), StringComparer.OrdinalIgnoreCase);
             var seen = new HashSet<int>();
-            if (on.Value && wanted.Count > 0 && FindTemplate())
+            bool serverSays = ServerDecides();
+            if (on.Value && (wanted.Count > 0 || serverSays) && FindTemplate())
             {
                 foreach (var o in UnityEngine.Object.FindObjectsOfType(pcType))
                 {
                     var pc = o as Component;
                     if (pc == null) continue;
                     string name = NameOf(pc);
-                    if (name == null || !wanted.Contains(name)) continue;
+                    if (name == null) continue;
+                    if (serverSays ? !ServerSaysSpriggull(name) : !wanted.Contains(name)) continue;
                     int id = pc.GetInstanceID();
                     seen.Add(id);
                     Bird b;
@@ -496,6 +563,38 @@ namespace SpriggullForm
             Vector3 from = tip.position - wing.position, to = hand.transform.position - wing.position;
             if (from.sqrMagnitude < 1e-6f || to.sqrMagnitude < 1e-6f) return;
             wing.rotation = Quaternion.FromToRotation(from, to) * wing.rotation;
+        }
+    }
+
+    [Alta.Console.Module("spriggull", "Spriggull Form: turn players into Spriggulls")]
+    public class SpriggullCommands
+    {
+        [Alta.Console.Command("add", "Make a player a Spriggull for everyone: spriggull add <player name>")]
+        public static string Add(string player)
+        {
+            if (Main.inst == null || string.IsNullOrEmpty(player)) return "Give a player name: spriggull add <name>";
+            var l = Main.inst.ServerList();
+            if (l.Contains(player, StringComparer.OrdinalIgnoreCase)) return player + " is already a Spriggull";
+            l.Add(player.Trim()); Main.inst.SaveServerList(l); Main.Announce(player.Trim());
+            return player + " is a Spriggull now";
+        }
+
+        [Alta.Console.Command("remove", "Turn a player back from a Spriggull: spriggull remove <player name>")]
+        public static string Remove(string player)
+        {
+            if (Main.inst == null || string.IsNullOrEmpty(player)) return "Give a player name: spriggull remove <name>";
+            var l = Main.inst.ServerList();
+            int n = l.RemoveAll(x => string.Equals(x, player.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (n == 0) return player + " isn't a Spriggull";
+            Main.inst.SaveServerList(l); Main.Announce(player.Trim());
+            return player + " is back to normal";
+        }
+
+        [Alta.Console.Command("list", "Who is a Spriggull")]
+        public static string List()
+        {
+            var l = Main.inst != null ? Main.inst.ServerList() : new List<string>();
+            return l.Count == 0 ? "Nobody is a Spriggull" : "Spriggulls: " + string.Join(", ", l.ToArray());
         }
     }
 }
