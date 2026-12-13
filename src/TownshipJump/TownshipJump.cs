@@ -11,7 +11,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.XR;
 
-[assembly: MelonInfo(typeof(TownshipJump.Main), "Township Jump", "1.5.1", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipJump.Main), "Township Jump", "1.6.0", "Griffin")]
 [assembly: MelonGame]
 [assembly: MelonAdditionalDependencies("TabletUILib")]
 
@@ -22,7 +22,8 @@ namespace TownshipJump
         MelonPreferences_Entry<bool> enabled;
         MelonPreferences_Entry<float> height;
         MelonPreferences_Entry<float> cooldown;
-        MelonPreferences_Entry<bool> flipOn;
+        MelonPreferences_Entry<bool> flipOn, glideOn;
+        MelonPreferences_Entry<float> glideFall, glideSpeed;
         MelonPreferences_Entry<float> flipTime;
 
         // game types, found by name so a game update can't crash the mod
@@ -47,6 +48,9 @@ namespace TownshipJump
             cooldown = c.CreateEntry("Cooldown", 0.35f, "Seconds between jumps");
             flipOn = c.CreateEntry("Backflip", true, "Press A again in the air to do a backflip");
             flipTime = c.CreateEntry("BackflipSeconds", 0.7f, "How long one backflip takes");
+            glideOn = c.CreateEntry("Glide", true, "Keep holding A after a jump to glide down like a Spriggull");
+            glideFall = c.CreateEntry("GlideFallSpeed", 1.3f, "How fast you sink while gliding (metres per second)");
+            glideSpeed = c.CreateEntry("GlideForwardSpeed", 3.5f, "How fast you glide forward, the way you're looking (metres per second)");
 
             try { BlockTeleport(); }
             catch (Exception e) { LoggerInstance.Warning("Couldn't switch off A-button teleport: " + e.GetBaseException().Message); }
@@ -78,9 +82,20 @@ namespace TownshipJump
         }
 
         // runs right before the game moves the body each physics step: add our upward push to that step's movement
-        public static void BeforeGravityStep(ref Vector3 __0)
+        public static void BeforeGravityStep(object __instance, ref Vector3 __0)
         {
             steps++;
+            // gliding: hold the sink speed down and drift forward the way you're looking
+            if (Gliding && glideVel != null)
+            {
+                try
+                {
+                    var v = (Vector3)glideVel.GetValue(__instance);
+                    if (v.y < -glideFallNow) { v.y = -glideFallNow; glideVel.SetValue(__instance, v); }
+                    __0 += glideDir * glideSpeedNow * Time.deltaTime;
+                }
+                catch { }
+            }
             if (liftSpeed <= 0) return;
             float dt = Time.deltaTime;
             __0.y += liftSpeed * dt;
@@ -138,6 +153,8 @@ namespace TownshipJump
             var mods = GriffinShared.ModsBubble.Get("Griffin.mods.png");      // shared "Mods" bubble on the wheel
             mods.Toggle("Jump", "Jump", enabled);
             mods.Toggle("Backflip", "Backflip", flipOn);
+            mods.Toggle("Glide", "Glide", glideOn);
+            try { mods.Image("TownshipJump.glide.png", "Glide"); } catch { }
             try { mods.Image("TownshipJump.backflip.png", "Backflip"); } catch { }
             try { mods.Image("TownshipJump.jump.png", "Jump"); }
             catch (Exception e) { LoggerInstance.Warning("Jump bubble picture: " + e.GetBaseException().Message + " (using the text label)"); }
@@ -155,6 +172,7 @@ namespace TownshipJump
             bool down = JumpPressed();
             bool pressed = down && !wasDown;
             wasDown = down;
+            UpdateGlide(down);
             if (!pressed || !enabled.Value || broken) return;
             // second press while still in the air from our jump = backflip
             if (flipOn.Value && !flipping && jumpedAt > 0 && Time.unscaledTime - jumpedAt > 0.08f && Time.unscaledTime - jumpedAt < 1.2f && !OnGround())
@@ -278,6 +296,48 @@ namespace TownshipJump
             if (reports++ < 6) LoggerInstance.Msg("A pressed (" + source + "): " + why);
         }
 
+
+
+        // ---------------- glide ----------------
+        // Keep A held after a jump: once you start coming down, you sink slowly and drift forward where you look,
+        // like a Spriggull gliding. Let go (or land) to stop. Spriggull Form spreads the bird's wings while you glide.
+        public static bool Gliding;                 // read by Spriggull Form for the wing pose
+        static float glideFallNow = 1.3f, glideSpeedNow = 3.5f;
+        static Vector3 glideDir;
+        static FieldInfo glideVel;
+        float glideSince;
+
+        void UpdateGlide(bool held)
+        {
+            bool want = false;
+            if (glideOn.Value && enabled.Value && held && !flipping && jumpedAt > 0 && Time.unscaledTime - jumpedAt > 0.25f && liftSpeed <= 0)
+            {
+                try
+                {
+                    FindLocomotion();
+                    if (sl != null && !(bool)groundedGetter.Invoke(sl, null))
+                    {
+                        want = true;
+                        if (glideVel == null) glideVel = velocityField;
+                        var player = currentProp.GetValue(null, null) as Component;
+                        var eyes = player != null ? Eyes(player) : null;
+                        Vector3 f = eyes != null ? eyes.forward : Vector3.forward; f.y = 0;
+                        glideDir = f.sqrMagnitude > 0.01f ? f.normalized : Vector3.zero;
+                    }
+                }
+                catch { }
+            }
+            if (want && !Gliding) { glideSince = Time.unscaledTime; if (reports < 6) Report("gliding"); }
+            Gliding = want;
+            glideFallNow = Mathf.Clamp(glideFall.Value, 0.2f, 8f);
+            glideSpeedNow = Mathf.Clamp(glideSpeed.Value, 0f, 15f);
+            if (!held || OnGroundQuick()) { if (Time.unscaledTime - jumpedAt > 0.4f && OnGroundQuick()) jumpedAt = -1; }
+        }
+
+        bool OnGroundQuick()
+        {
+            try { return sl != null && (bool)groundedGetter.Invoke(sl, null); } catch { return true; }
+        }
 
         // ---------------- backflip ----------------
         // Spins your whole VR rig backwards once around your head (so your head stays where it is), then puts you

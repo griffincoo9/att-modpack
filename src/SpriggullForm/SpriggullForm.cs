@@ -13,7 +13,7 @@ using HarmonyLib;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.2.0", "Griffin")]
+[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.3.0", "Griffin")]
 [assembly: MelonGame]
 
 namespace SpriggullForm
@@ -39,7 +39,7 @@ namespace SpriggullForm
         // ---------------- the game's Spriggull ----------------
         GameObject template;            // the prefab root that holds the Animator (never instantiated)
         SkinnedMeshRenderer templateSkin;
-        AnimationClip idle, walk;
+        AnimationClip idle, walk, flyUp, glide, fall, land;
         float nextTemplateLook;
         bool templateLogged;
 
@@ -67,6 +67,10 @@ namespace SpriggullForm
             if (clips.Count == 0) clips.AddRange(Resources.FindObjectsOfTypeAll<AnimationClip>().Where(a => a != null && a.name.ToLowerInvariant().Contains("spriggull")));
             idle = Pick(clips, "idleLooking", "idleStill", "idle");
             walk = Pick(clips, "walk", "run");
+            flyUp = Pick(clips, "flyUp", "sprintFlapping");
+            glide = Pick(clips, "sprintFlapping", "flyBack", "flyAggressive");
+            fall = Pick(clips, "flail", "flyBack");
+            land = Pick(clips, "land");
             if (!templateLogged)
             {
                 templateLogged = true;
@@ -99,7 +103,9 @@ namespace SpriggullForm
             public GameObject root;                  // copy of the template's bone tree
             public SkinnedMeshRenderer skin;
             public Transform head, wingL, wingR, tipL, tipR;
-            public float restHeight = 1f, time, walkBlend;
+            public float restHeight = 1f, time, walkBlend, vy, airTime, landTime = -1f;
+            public bool air;
+            public AnimationClip lastClip;
             public Vector3 lastFeet; public bool hasLast;
             public readonly List<Renderer> hidden = new List<Renderer>();
             public bool local, reported, firstHideDone;
@@ -410,13 +416,23 @@ namespace SpriggullForm
             if (headT == null || !(feetO is Vector3)) return;
             Vector3 feet = (Vector3)feetO;
 
-            // walking or standing
-            float speed = 0f;
-            if (b.hasLast && Time.deltaTime > 0) { var d = feet - b.lastFeet; d.y = 0; speed = d.magnitude / Time.deltaTime; }
+            // walking, standing, jumping, gliding, falling or landing
+            float speed = 0f, vy = 0f;
+            if (b.hasLast && Time.deltaTime > 0) { var d = feet - b.lastFeet; vy = d.y / Time.deltaTime; d.y = 0; speed = d.magnitude / Time.deltaTime; }
             b.lastFeet = feet; b.hasLast = true;
+            b.vy = Mathf.Lerp(b.vy, vy, Mathf.Clamp01(Time.deltaTime * 10f));
+            bool airNow = !Grounded(b, feet);
+            if (airNow) b.airTime += Time.deltaTime; else { if (b.air && b.airTime > 0.35f) b.landTime = 0f; b.airTime = 0f; }
+            b.air = airNow && b.airTime > 0.08f;
             b.walkBlend = Mathf.MoveTowards(b.walkBlend, speed > 0.4f ? 1f : 0f, Time.deltaTime * 4f);
-            var clip = b.walkBlend > 0.5f && walk != null ? walk : idle;
-            float rate = clip == walk ? Mathf.Clamp(speed / 1.6f, 0.6f, 2.2f) : 1f;
+            bool gliding = b.local && JumpGliding();
+            AnimationClip clip; float rate = 1f;
+            if (b.air && b.vy > 0.6f && flyUp != null) clip = flyUp;                                   // taking off
+            else if (b.air && (gliding || b.vy > -3.5f) && glide != null) { clip = glide; rate = 0.6f; } // wings out, gliding down
+            else if (b.air && fall != null) clip = fall;                                                // dropping fast
+            else if (b.landTime >= 0f && land != null && b.landTime < land.length) { clip = land; b.landTime += Time.deltaTime; }
+            else { b.landTime = -1f; clip = b.walkBlend > 0.5f && walk != null ? walk : idle; if (clip == walk) rate = Mathf.Clamp(speed / 1.6f, 0.6f, 2.2f); }
+            if (clip != b.lastClip) { b.time = 0f; b.lastClip = clip; }
             b.time += Time.deltaTime * rate;
 
             // place: feet on the ground, facing where the head faces, head at the player's head height
@@ -428,14 +444,46 @@ namespace SpriggullForm
             // for you, sit the bird a little behind your eyes so its neck isn't in your view
             Vector3 back = b.local ? -fwd.normalized * height * 0.22f : Vector3.zero;
             t.position = feet + back; t.rotation = Quaternion.LookRotation(fwd.normalized, Vector3.up); t.localScale = Vector3.one * scale;
-            if (clip != null) clip.SampleAnimation(b.root, clip.length > 0 ? b.time % clip.length : 0f);
+            if (clip != null) clip.SampleAnimation(b.root, clip == land ? Mathf.Min(b.time, clip.length) : (clip.length > 0 ? b.time % clip.length : 0f));
 
-            // wings reach toward the hands
-            Reach(b.wingL, b.tipL, Get(pLeft, b.player) as Component);
-            Reach(b.wingR, b.tipR, Get(pRight, b.player) as Component);
+            // on the ground the wings reach toward the hands; in the air they flap and glide by themselves
+            if (!b.air)
+            {
+                Reach(b.wingL, b.tipL, Get(pLeft, b.player) as Component);
+                Reach(b.wingR, b.tipR, Get(pRight, b.player) as Component);
+            }
 
             // your own head and neck would sit inside your eyes: fold them away for you only (others see them)
             if (b.local) { var hide = b.neck ?? b.head; if (hide != null) hide.localScale = Vector3.one * 0.0001f; }
+        }
+
+        // is there ground just under the feet? (ignores the player's own body)
+        bool Grounded(Bird b, Vector3 feet)
+        {
+            foreach (var h in Physics.RaycastAll(feet + Vector3.up * 0.15f, Vector3.down, 0.45f, ~0, QueryTriggerInteraction.Ignore))
+            {
+                if (h.collider == null) continue;
+                var tr = h.collider.transform;
+                if (tr.IsChildOf(b.player.transform) || (b.body != null && tr.IsChildOf(b.body.transform)) || (b.root != null && tr.IsChildOf(b.root.transform))) continue;
+                return true;
+            }
+            return false;
+        }
+
+        // Township Jump says when you're gliding (held A after a jump); found by name so neither mod needs the other
+        static FieldInfo glidingField; static bool glidingLooked;
+        static bool JumpGliding()
+        {
+            if (!glidingLooked)
+            {
+                glidingLooked = true;
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    var t = asm.GetType("TownshipJump.Main");
+                    if (t != null) { glidingField = t.GetField("Gliding", BindingFlags.Public | BindingFlags.Static); break; }
+                }
+            }
+            try { return glidingField != null && (bool)glidingField.GetValue(null); } catch { return false; }
         }
 
         static void Reach(Transform wing, Transform tip, Component hand)
