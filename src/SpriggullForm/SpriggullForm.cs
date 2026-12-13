@@ -12,7 +12,7 @@ using System.Reflection;
 using MelonLoader;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.0.1", "Griffin")]
+[assembly: MelonInfo(typeof(SpriggullForm.Main), "Spriggull Form", "1.1.0", "Griffin")]
 [assembly: MelonGame]
 
 namespace SpriggullForm
@@ -22,6 +22,7 @@ namespace SpriggullForm
         MelonPreferences_Entry<string> players;
         MelonPreferences_Entry<bool> on;
         MelonPreferences_Entry<float> size;
+        MelonPreferences_Entry<bool> shrinkMe;
 
         public override void OnInitializeMelon()
         {
@@ -29,6 +30,7 @@ namespace SpriggullForm
             on = c.CreateEntry("Enabled", true, "Show the listed players as Spriggulls");
             players = c.CreateEntry("Players", "griffincoo6", "Player names (comma-separated) shown as a Spriggull");
             size = c.CreateEntry("Size", 1.0f, "1 = head at the player's head height");
+            shrinkMe = c.CreateEntry("SpriggullSized", true, "If you're on the list: shrink YOU to a real Spriggull's size (your view, reach and body), so the world looks big");
             if (Application.isBatchMode) return;   // server: nothing to draw
             LoggerInstance.Msg("Spriggull Form ready - showing " + players.Value + " as a Spriggull");
         }
@@ -171,6 +173,29 @@ namespace SpriggullForm
             }
             foreach (var id in birds.Keys.ToList())
                 if (!seen.Contains(id)) { Remove(birds[id]); birds.Remove(id); }
+            Shrink();
+        }
+
+        // ---------------- you, at Spriggull size ----------------
+        // The player object is your whole VR rig (camera, hands, body capsule). Scaling it makes you small for real:
+        // your eyes sit at a Spriggull's eye height and the world looks big. Others see you that size too, since your
+        // head and hands are sent to them where they really are.
+        Transform shrunk; float shrunkScale = 1f; bool shrinkLogged;
+        void Shrink()
+        {
+            Bird me = birds.Values.FirstOrDefault(x => x.local && x.player != null);
+            float want = 1f;
+            if (me != null && shrinkMe.Value && on.Value) want = Mathf.Clamp(me.restHeight / 1.65f, 0.1f, 1f);
+            Transform rig = me != null ? me.player.transform : shrunk;
+            if (rig == null) return;
+            if (want >= 0.999f) { if (shrunk != null && shrunk.localScale.x != 1f) shrunk.localScale = Vector3.one; shrunk = null; return; }
+            if (Mathf.Abs(rig.localScale.x - want) > 0.001f) rig.localScale = Vector3.one * want;
+            shrunk = rig; shrunkScale = want;
+            if (!shrinkLogged)
+            {
+                shrinkLogged = true;
+                LoggerInstance.Msg("Spriggull Form: you are Spriggull-sized now (x" + want.ToString("0.00") + ", eyes about " + (1.65f * want).ToString("0.00") + " m up)");
+            }
         }
 
         Bird Make(Component pc, string name)
@@ -314,6 +339,7 @@ namespace SpriggullForm
 
         void Remove(Bird b)
         {
+            if (b.local && b.player != null && b.player.transform.localScale.x != 1f) b.player.transform.localScale = Vector3.one;
             foreach (var r in b.hidden) if (r != null) r.enabled = true;
             b.hidden.Clear();
             if (b.root != null) UnityEngine.Object.Destroy(b.root);
