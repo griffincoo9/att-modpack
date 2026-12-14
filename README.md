@@ -10,7 +10,6 @@ Twelve MelonLoader mods for **A Township Tale** (PC VR), packed for Griffin's se
 | **Township Lag Fix** | Fixes lag in the game and in other mods (fewer world searches, cheaper far lamps and water), plus a lag finder that writes a report of what's slow. | **Scroll Lock** lag finder |
 | **Township Jump** | Jump with the right **A** button; keep holding **A** to glide down like a Spriggull, or press **A** again in the air for a backflip. Turn each on or off in the **Mods** bubble on your tablet wheel. | |
 | **Township View Distance** | See further: pick Normal / Far / Very far / Max from **View** in the **Mods** bubble on your tablet wheel. On the server it also lets players see each other from much further away. | |
-| **Spriggull Form** | Players on the server's list show up as a Spriggull (admins: `spriggull add <name>`, `spriggull remove <name>`, `spriggull list`, and `spriggull potion <name>` for a potion that makes whoever drinks it a Spriggull for 5 minutes), using the game's own Spriggull model and animations; its wings follow his hands, and it flaps, glides and lands when he jumps. Everyone needs the mod to see it, and the server needs it for the commands. | |
 | **Cave Ore Veins** | In caves, ore shows as glowing veins in the walls instead of loose boulders. Hit a vein with a pickaxe and ore breaks off it. Ore outside caves is unchanged. **The server needs it too.** | |
 | **Holiday Hats** | Gives creatures the game's own Christmas hat. | **PageDown** on/off |
 | **Hearthscreen** 0.4.0 | An in-game TV that shows a web page. Everyone on the server sees the same page. | |
@@ -42,7 +41,7 @@ Township Textures starts with no packs. Put packs in `A Township Tale\UserData\T
 
 ## Build
 
-Township Textures, Glow, Tuner, Lag Fix, Jump, View Distance, Spriggull Form, Cave Ore Veins and Holiday Hats are one C# file each in `src` (Textures and Lag Fix also use `src/Shared/GameMessage.cs`; the tablet mods also reference `TabletUILib.dll`). Build it against the game's `A Township Tale_Data\Managed` DLLs and `MelonLoader\net35\MelonLoader.dll` (net35, Unity 2020.3).
+Township Textures, Glow, Tuner, Lag Fix, Jump, View Distance, Cave Ore Veins and Holiday Hats are one C# file each in `src` (Textures and Lag Fix also use `src/Shared/GameMessage.cs`; the tablet mods also reference `TabletUILib.dll`). Build it against the game's `A Township Tale_Data\Managed` DLLs and `MelonLoader\net35\MelonLoader.dll` (net35, Unity 2020.3).
 
 ## Server pack links
 
@@ -57,7 +56,6 @@ https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipTune
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/LagFix.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipJump.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipView.dll
-https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/SpriggullForm.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/CaveOreVeins.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/HolidayHats.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/Hearthscreen.dll

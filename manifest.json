@@ -32,11 +32,6 @@
       "url": "mods/TownshipView.dll"
     },
     {
-      "filename": "SpriggullForm.dll",
-      "sha256": "0B5243C6B326C5BCA9E8729C6A7222C88CDCA19229A12DB0F836E1D045570C9D",
-      "url": "mods/SpriggullForm.dll"
-    },
-    {
       "filename": "CaveOreVeins.dll",
       "sha256": "075D4508CE3D9F8ED7B922767B25F8FA08645594DB6DD0816DB68933DD3C6603",
       "url": "mods/CaveOreVeins.dll"
