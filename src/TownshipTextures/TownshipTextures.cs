@@ -21,7 +21,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.10.1", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.12.0", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -106,6 +106,11 @@ namespace TownshipTextures
 
         public override void OnUpdate()
         {
+            if (active && painted.Count > 0 && Time.unscaledTime >= nextRepaint)
+            {
+                nextRepaint = Time.unscaledTime + 0.25f;
+                try { KeepPictures(); } catch (Exception e) { LoggerInstance.Warning("Township Textures: keeping model pictures - " + e.GetBaseException().Message); painted.Clear(); }
+            }
             if (!active || !Hotkeys.Value || hotkeysBroken) return;
             try
             {
@@ -1247,7 +1252,7 @@ namespace TownshipTextures
         //   object: the whole object whose name contains this is hidden and the new model drawn in its place
         //   then the .obj file, an optional picture, an optional size (1 = same size as the original, the
         //   default) and an optional turn in degrees "x,y,z". Only the look changes: collisions and grabbing stay.
-        class ModelRule { public bool whole, skin; public string target, file, picture; public float size = 1f; public Vector3 turn; }
+        class ModelRule { public bool whole, skin; public string target, file, picture, normal; public float size = 1f; public Vector3 turn; }
         readonly List<ModelRule> modelRules = new List<ModelRule>();
         readonly Dictionary<string, ObjModel> objFiles = new Dictionary<string, ObjModel>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, Mesh> fittedMeshes = new Dictionary<string, Mesh>();
@@ -1290,6 +1295,12 @@ namespace TownshipTextures
                             && float.TryParse(a[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y)
                             && float.TryParse(a[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out z)) rule.turn = new Vector3(x, y, z);
                     }
+                    if (parts.Length > 5 && parts[5].Trim().Length > 0)
+                    {
+                        // optional normal map for the picture (bumps that match your model, not the game's)
+                        rule.normal = Path.Combine(folder, parts[5].Trim());
+                        if (!File.Exists(rule.normal)) { LoggerInstance.Warning("Township Textures: models.txt normal map not found: " + rule.normal); rule.normal = null; }
+                    }
                     if (rule.target.Length == 0) continue;
                     modelRules.Add(rule);
                     LoggerInstance.Msg("Township Textures: pack '" + Path.GetFileName(pack) + "' swaps " + (rule.whole ? "object '" : rule.skin ? "animated model '" : "model '") + rule.target + "' for " + Path.GetFileName(rule.file));
@@ -1304,6 +1315,16 @@ namespace TownshipTextures
             objFiles[file] = m;
             LoggerInstance.Msg("Township Textures: read " + Path.GetFileName(file) + " - " + m.positions.Count + " points, " + (m.indices.Count / 3) + " triangles");
             return m;
+        }
+
+        // Many of the game's models (ores, tools, most items) use an "atlased" shader: the fourth set of texture
+        // coordinates says which rectangle of a shared picture to use. A pack model has none, which scrambles its
+        // picture, so every point gets the rectangle "the whole picture".
+        static void WholePicture(Mesh mesh)
+        {
+            var whole = new List<Vector4>(mesh.vertexCount);
+            for (int i = 0; i < mesh.vertexCount; i++) whole.Add(new Vector4(0f, 0f, 1f, 1f));
+            mesh.SetUVs(3, whole);
         }
 
         // The new model, turned, then sized and centred to sit where the old one was.
@@ -1325,6 +1346,7 @@ namespace TownshipTextures
             if (pts.Length > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
             mesh.vertices = pts;
             if (obj.uvs.Count == pts.Length) mesh.uv = obj.uvs.ToArray();
+            WholePicture(mesh);
             mesh.triangles = obj.indices.ToArray();
             if (obj.normals.Count == pts.Length) { var n = new Vector3[pts.Length]; for (int i = 0; i < n.Length; i++) n[i] = q * obj.normals[i]; mesh.normals = n; }
             else mesh.RecalculateNormals();
@@ -1334,17 +1356,81 @@ namespace TownshipTextures
             return mesh;
         }
 
+        // The game swaps materials on items (picking up, holding, highlighting), which would bring back
+        // its own atlas picture on our model. So the picture also rides on the renderer's property block,
+        // which outlives material swaps, and it is checked a few times a second.
+        readonly List<KeyValuePair<Renderer, ModelRule>> painted = new List<KeyValuePair<Renderer, ModelRule>>();
+        readonly MaterialPropertyBlock paintBlock = new MaterialPropertyBlock();
+        float nextRepaint;
+        int repaints;
+
+        void KeepPictures()
+        {
+            for (int i = painted.Count - 1; i >= 0; i--)
+            {
+                var r = painted[i].Key;
+                if (r == null) { painted.RemoveAt(i); continue; }
+                if (!r.gameObject.activeInHierarchy) continue;
+                if (BlockPicture(r, painted[i].Value) && ++repaints <= 5) LoggerInstance.Msg("Township Textures: put the pack picture back on " + r.name + " (the game had changed it)");
+            }
+        }
+
+        bool BlockPicture(Renderer r, ModelRule rule)
+        {
+            var tex = RuleTexture(rule.picture);
+            Texture2D nrm = rule.normal != null ? RuleNormal(rule.normal) : null;
+            r.GetPropertyBlock(paintBlock);
+            if (paintBlock.GetTexture("_MainTex") == tex && (nrm == null || paintBlock.GetTexture("_BumpMap") == nrm)) return false;
+            paintBlock.SetTexture("_MainTex", tex);
+            paintBlock.SetColor("_Color", Color.white);
+            if (nrm != null) paintBlock.SetTexture("_BumpMap", nrm);
+            r.SetPropertyBlock(paintBlock);
+            return true;
+        }
+
         void PaintWithPicture(Renderer r, ModelRule rule)
         {
             if (rule.picture == null) return;
             var tex = RuleTexture(rule.picture);
+            try { BlockPicture(r, rule); painted.Add(new KeyValuePair<Renderer, ModelRule>(r, rule)); } catch { }
             foreach (var m in r.materials)
             {
                 if (m == null || !objTouched.Add(m.GetInstanceID())) continue;
                 Remember(m, "_MainTex", false); Remember(m, "_Color", true);
                 if (m.HasProperty("_MainTex")) m.SetTexture("_MainTex", tex);
                 if (m.HasProperty("_Color")) m.SetColor("_Color", Color.white);
+                if (rule.normal != null && m.HasProperty("_BumpMap"))
+                {
+                    Remember(m, "_BumpMap", false);
+                    m.SetTexture("_BumpMap", RuleNormal(rule.normal));
+                }
             }
+        }
+
+        // A model's own normal map: an ordinary (blue-ish) normal map image, kept linear.
+        Texture2D RuleNormal(string file)
+        {
+            Texture2D t;
+            if (objTex.TryGetValue(file + "|N", out t) && t != null) return t;
+            t = new Texture2D(2, 2, TextureFormat.RGBA32, true, true);
+            ImageConversion.LoadImage(t, File.ReadAllBytes(file), false);
+            // The game's shaders read normal maps in Unity's packed layout (X in alpha, Y in green).
+            // An ordinary blue-ish normal map is repacked so it reads the same; an already packed one is kept.
+            var px = t.GetPixels32();
+            long red = 0;
+            for (int i = 0; i < px.Length; i += 7) red += px[i].r;
+            if (red / Math.Max(1, (px.Length + 6) / 7) < 245)
+            {
+                for (int i = 0; i < px.Length; i++) { var c = px[i]; px[i] = new Color32(255, c.g, c.g, c.r); }
+                t.SetPixels32(px);
+                t.Apply(true);
+            }
+            t.name = Path.GetFileNameWithoutExtension(file);
+            t.wrapMode = TextureWrapMode.Repeat;
+            t.anisoLevel = 4;
+            ourTextures.Add(t.GetInstanceID());
+            objTex[file + "|N"] = t;
+            return t;
         }
 
         // skin: an animated model (a creature) swapped for a new one made on the same skeleton. The .obj carries
@@ -1400,6 +1486,7 @@ namespace TownshipTextures
             if (obj.positions.Count > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
             mesh.vertices = obj.positions.ToArray();
             if (obj.uvs.Count == obj.positions.Count) mesh.uv = obj.uvs.ToArray();
+            WholePicture(mesh);
             var subs = obj.subStarts.Count > 0 ? obj.subStarts : new List<int> { 0 };
             mesh.subMeshCount = subs.Count;
             for (int i = 0; i < subs.Count; i++)
@@ -2067,6 +2154,8 @@ namespace TownshipTextures
         {
             foreach (var kv in modelMeshOrig) if (kv.Key != null) { try { kv.Key.sharedMesh = kv.Value; } catch { } }
             modelMeshOrig.Clear(); modelTouched.Clear();
+            foreach (var kv in painted) if (kv.Key != null) { try { kv.Key.SetPropertyBlock(null); } catch { } }
+            painted.Clear(); repaints = 0;
             foreach (var kv in skinOrig) if (kv.Key != null) { try { kv.Key.sharedMesh = kv.Value; kv.Key.localBounds = kv.Value.bounds; } catch { } }
             skinOrig.Clear(); skinChecked.Clear(); skinMeshes.Clear(); skinMade.Clear();
             meshChecked.Clear(); modelCandSeen.Clear(); objCandSeen.Clear(); pendingCands.Clear(); modelsPending = false;
