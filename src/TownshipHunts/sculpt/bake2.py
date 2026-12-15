@@ -4,9 +4,10 @@ s=trimesh.load('/mnt/user-data/uploads/double-edged_switchaxe.glb')
 S=0.6; ZG=-0.3                 # metres per unit; the main grip is at model z=-0.3
 HZ=1.6; HY=0.05                # hinge at the top of the axe frame
 UP=['Object_4','Object_18','Object_20','Object_28','Object_30','Object_38']
-groups={'Sword':[], 'Axe_Head':[], 'Vial':[], 'Head':[], 'Grip':[], 'Shaft':[]}
+groups={'Sword':[], 'Axe_Head':[], 'Vial':[], 'Head':[], 'Grip':[], 'Shaft':[], 'Shaft2':[]}
 GRIP=['Object_16','Object_14','Object_22']
-E=0.5   # how far the head rides up the haft in axe form (model units)
+E=1.0   # how far the head rides out along the shaft in axe form (model units)
+D=1.25  # how far the blade slides down into the frame in axe form
 for name,g in s.geometry.items():
     node=s.graph.geometry_nodes[name][0]; T,_=s.graph.get(node)
     v=trimesh.transform_points(g.vertices,T); n=g.vertex_normals@T[:3,:3].T; uv=np.asarray(g.visual.uv,np.float32); f=np.asarray(g.faces)
@@ -18,8 +19,9 @@ for name,g in s.geometry.items():
     elif node in GRIP:
         groups['Grip'].append((v,n,uv,f))
         if node=='Object_16':       # a copy of the handle becomes the extra shaft that slides out in axe form
-            vv=v.copy(); vv[:,0]*=0.94; vv[:,1]=(vv[:,1]-0.233)*0.94+0.233; vv[:,2]+=E
-            groups['Shaft'].append((vv,n,uv,f))
+            for k,gname in ((0.5,'Shaft'),(1.0,'Shaft2')):
+                vv=v.copy(); vv[:,0]*=0.94-0.03*k; vv[:,1]=(vv[:,1]-0.233)*(0.94-0.03*k)+0.233; vv[:,2]+=k*E
+                groups[gname].append((vv,n,uv,f))
     else: groups['Head'].append((v,n,uv,f))
 def item(v): return np.stack([v[:,0], -v[:,1], v[:,2]-ZG],1)*S      # glTF -> Unity (one mirror), edge faces +Y
 def itemn(n): return np.stack([n[:,0], -n[:,1], n[:,2]],1)
@@ -41,17 +43,15 @@ b=io.BytesIO(); img.save(b,'PNG'); out+=struct.pack('<i',len(b.getvalue()))+b.ge
 H=np.array([0,-HY,HZ-ZG])*S; SLIDE=0.6*S; LEN=1.4; FR=60
 ID=np.array([0,0,0,1.])
 def ease(x): x=min(max(x,0),1); return x*x*(3-2*x)
-def pose(part,k):  # k=0 sword form (as modelled), k=1 axe form
-    ext=ease(k*1.6)*E*S             # the shaft slides first...
-    fold=ease((k-0.3)/0.7)          # ...then the blade folds down
-    if part=='Shaft': return np.array([0,0,ext-E*S]),ID
+def pose(part,k):  # k=0 sword form (as modelled), k=1 axe form: long shaft, short broad head
+    ext=ease(k)*E*S                 # the shaft slides out (or in)
+    sink=ease(k)*D*S                # the blade slides into (or out of) the frame
+    if part=='Shaft': return np.array([0,0,(ext/(E*S)-1)*0.5*E*S]),ID
+    if part=='Shaft2': return np.array([0,0,(ext/(E*S)-1)*1.0*E*S]),ID
     if part in ('Head','Axe_Head','Vial'): return np.array([0,0,ext]),ID
-    if part=='Sword':
-        a=np.radians(180*fold); q=np.array([np.sin(a/2),0,0,np.cos(a/2)])
-        R=np.array([[1,0,0],[0,np.cos(a),-np.sin(a)],[0,np.sin(a),np.cos(a)]])
-        return H-R@H+np.array([0,0,ext]),q
+    if part=='Sword': return np.array([0,0,ext-sink]),ID
     return np.zeros(3),ID
-MOVING=['Sword','Axe_Head','Vial','Head','Shaft']
+MOVING=['Sword','Axe_Head','Vial','Head','Shaft','Shaft2']
 clips={'open':lambda p,u: pose(p,1-u), 'close':lambda p,u: pose(p,u)}
 out+=struct.pack('<i',len(clips))
 for cn,fn in clips.items():

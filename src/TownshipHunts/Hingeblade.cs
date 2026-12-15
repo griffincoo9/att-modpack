@@ -46,8 +46,8 @@ namespace TownshipHunts
         public static readonly WeaponArt Twin = new WeaponArt
         {
             SpawnName = "Twinedge", Resource = "TownshipHunts.twinedge.bin", Component = typeof(Twinedge), Mass = 6.5f,
-            ForeGrip = new Vector3(0f, 0f, 0.27f), SwordEnd = new Vector3(0f, -0.03f, 2.2f), AxeTipLocal = new Vector3(0f, 0f, 1.6f),
-            HaftC = new Vector3(0f, -0.07f, 0.28f), HaftS = new Vector3(0.07f, 0.14f, 0.72f),
+            ForeGrip = new Vector3(0f, 0f, 0.27f), SwordEnd = new Vector3(0f, -0.03f, 2.2f), AxeTipLocal = new Vector3(0f, 0f, 2.0f),
+            HaftC = new Vector3(0f, -0.14f, 0.4f), HaftS = new Vector3(0.07f, 0.07f, 0.96f),
             FrameC = new Vector3(0f, -0.146f, 0.77f), FrameS = new Vector3(0.12f, 0.33f, 0.74f),
             HeadC = new Vector3(0f, 0.155f, 0.934f), HeadS = new Vector3(0.05f, 0.4f, 0.83f),
             BladeC = new Vector3(0f, -0.03f, 1.706f), BladeS = new Vector3(0.1f, 0.4f, 1.12f),
