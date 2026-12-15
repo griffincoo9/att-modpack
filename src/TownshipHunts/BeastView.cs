@@ -213,145 +213,119 @@ namespace TownshipHunts
             Id = id; Kind = kind; pos = lastPos = goalPos = at; yaw = goalYaw = y;
             Root = new GameObject("Township Hunts " + kind + " " + id);
             Root.transform.position = at;
-            switch (kind)
+            BuildFromSculpt();
+        }
+
+        // ---------- the sculpted models (beasts.bin, made by sculpt/gen.py) ----------
+        sealed class Node { public string Name; public int Parent; public Vector3 Pos; }
+        sealed class Part { public int Node; public bool Glow; public Color Col; public Mesh Mesh; }
+        sealed class Model { public Texture2D Tex; public Material Mat; public List<Node> Nodes = new List<Node>(); public List<Part> Parts = new List<Part>(); }
+        static Model[] models;
+
+        static void LoadModels()
+        {
+            if (models != null) return;
+            models = new Model[3];
+            using (var s = typeof(BeastView).Assembly.GetManifestResourceStream("TownshipHunts.beasts.bin"))
+            using (var r = new System.IO.BinaryReader(s))
             {
-                case BeastKind.Bramblehorn: BuildBramblehorn(); break;
-                case BeastKind.Shalecrawler: BuildShalecrawler(); break;
-                default: BuildGloomstalker(); break;
+                if (new string(r.ReadChars(4)) != "BST1") throw new System.Exception("bad beasts.bin");
+                int n = r.ReadInt32();
+                for (int k = 0; k < n && k < 3; k++)
+                {
+                    var m = new Model();
+                    var png = r.ReadBytes(r.ReadInt32());
+                    m.Tex = new Texture2D(2, 2, TextureFormat.RGB24, true) { name = ((BeastKind)k) + " paint", wrapMode = TextureWrapMode.Clamp };
+                    ImageConversion.LoadImage(m.Tex, png);
+                    int nn = r.ReadInt32();
+                    for (int i = 0; i < nn; i++)
+                        m.Nodes.Add(new Node { Name = new string(r.ReadChars(r.ReadInt32())), Parent = r.ReadInt32(), Pos = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle()) });
+                    int np = r.ReadInt32();
+                    for (int i = 0; i < np; i++)
+                    {
+                        var part = new Part { Node = r.ReadInt32(), Glow = r.ReadByte() != 0 };
+                        part.Col = new Color(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                        int nv = r.ReadInt32(), ni = r.ReadInt32();
+                        var pos = new Vector3[nv]; var nrm = new Vector3[nv]; var uv = new Vector2[nv];
+                        for (int j = 0; j < nv; j++)
+                        {
+                            pos[j] = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                            nrm[j] = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                            uv[j] = new Vector2(r.ReadSingle(), r.ReadSingle());
+                        }
+                        var idx = new int[ni];
+                        for (int j = 0; j < ni; j++) idx[j] = r.ReadInt32();
+                        var mesh = new Mesh { name = ((BeastKind)k) + " " + m.Nodes[part.Node].Name };
+                        if (nv > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+                        mesh.vertices = pos; mesh.normals = nrm; mesh.uv = uv; mesh.triangles = idx;
+                        mesh.RecalculateBounds();
+                        part.Mesh = mesh;
+                        m.Parts.Add(part);
+                    }
+                    if (lit == null) { lit = Shader.Find("Township Tale/Cheap/SimpleStandard") ?? Shader.Find("Standard"); unlit = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color") ?? lit; }
+                    m.Mat = new Material(lit) { name = ((BeastKind)k) + " paint", mainTexture = m.Tex, color = Color.white };
+                    if (m.Mat.HasProperty("_Glossiness")) m.Mat.SetFloat("_Glossiness", k == 1 ? 0.2f : 0.08f);
+                    models[k] = m;
+                }
             }
         }
 
-        // ---------- Bramblehorn: bark hide, mossy back, pale branching horns, amber eyes ----------
-        void BuildBramblehorn()
+        void BuildFromSculpt()
         {
-            Color bark = new Color(0.37f, 0.26f, 0.18f), barkDark = new Color(0.26f, 0.18f, 0.13f), moss = new Color(0.36f, 0.45f, 0.21f),
-                  horn = new Color(0.8f, 0.72f, 0.56f), snout = new Color(0.52f, 0.4f, 0.29f), hoof = new Color(0.17f, 0.14f, 0.12f), amber = new Color(1f, 0.7f, 0.22f);
-            body = Pivot(Root.transform, "Body", new Vector3(0f, 1.85f, 0f));
-            Piece(body, "Hide", Vector3.zero, Shapes.Lump(new Vector3(0.74f, 0.7f, 1.4f), 9, 6, 0.06f, 11), bark);
-            Piece(body, "Shoulders", new Vector3(0f, 0.12f, 0.75f), Shapes.Lump(new Vector3(0.78f, 0.74f, 0.7f), 8, 5, 0.06f, 16), bark);
-            Piece(body, "Moss", new Vector3(0f, 0.5f, 0.05f), Shapes.Lump(new Vector3(0.64f, 0.34f, 1.3f), 9, 5, 0.16f, 12), moss);
-            Piece(body, "Belly", new Vector3(0f, -0.34f, 0.1f), Shapes.Lump(new Vector3(0.54f, 0.36f, 1.05f), 8, 4, 0.05f, 13), barkDark);
-            for (int i = 0; i < 5; i++) // little saplings growing out of the moss
-                Piece(body, "Sprig", new Vector3((i % 2 == 0 ? 0.25f : -0.3f), 0.78f, -0.8f + i * 0.38f), Shapes.Spike(Vector3.zero, new Vector3(0.05f * (i - 2), 0.35f + 0.08f * (i % 3), 0f), 0.06f, 4), moss * 0.85f);
-
-            head = Pivot(body, "Head", new Vector3(0f, 0.35f, 1.4f));
-            Piece(head, "Skull", new Vector3(0f, 0f, 0.42f), Shapes.Lump(new Vector3(0.4f, 0.42f, 0.6f), 8, 5, 0.07f, 14), bark);
-            jaw = Pivot(head, "Jaw", new Vector3(0f, -0.18f, 0.55f));
-            Piece(jaw, "Snout", new Vector3(0f, 0f, 0.38f), Shapes.Lump(new Vector3(0.27f, 0.2f, 0.36f), 7, 4, 0.05f, 15), snout);
-            Piece(head, "EyeL", new Vector3(0.25f, 0.12f, 0.72f), Shapes.Lump(Vector3.one * 0.06f, 6, 3, 0f, 1), amber, true);
-            Piece(head, "EyeR", new Vector3(-0.25f, 0.12f, 0.72f), Shapes.Lump(Vector3.one * 0.06f, 6, 3, 0f, 1), amber, true);
-            for (int s = -1; s <= 1; s += 2)
+            LoadModels();
+            var m = models[(int)Kind];
+            tinted = new Material(m.Mat);
+            var made = new Transform[m.Nodes.Count];
+            for (int i = 0; i < m.Nodes.Count; i++)
             {
-                var a = new Vector3(0.22f * s, 0.32f, 0.35f); var mid = new Vector3(0.62f * s, 0.95f, 0.15f); var top = new Vector3(0.82f * s, 1.45f, -0.25f);
-                Piece(head, "Horn", Vector3.zero, Shapes.Limb(a, mid, 0.1f, 0.07f, 5), horn);
-                Piece(head, "Horn", Vector3.zero, Shapes.Limb(mid, top, 0.07f, 0.02f, 5), horn);
-                Piece(head, "Tine", Vector3.zero, Shapes.Limb(mid, mid + new Vector3(0.38f * s, 0.12f, 0.42f), 0.05f, 0.01f, 4), horn);
-                Piece(head, "Tine", Vector3.zero, Shapes.Limb(Vector3.Lerp(mid, top, 0.5f), Vector3.Lerp(mid, top, 0.5f) + new Vector3(-0.1f * s, 0.4f, 0.25f), 0.04f, 0.01f, 4), horn);
-                Piece(head, "Ear", new Vector3(0.36f * s, 0.18f, 0.2f), Shapes.Spike(Vector3.zero, new Vector3(0.28f * s, 0.05f, -0.2f), 0.08f, 4), barkDark);
+                var nd = m.Nodes[i];
+                var t = new GameObject(nd.Name).transform;
+                t.SetParent(nd.Parent < 0 ? Root.transform : made[nd.Parent], false);
+                t.localPosition = nd.Pos;
+                made[i] = t;
+                switch (nd.Name)
+                {
+                    case "Body": body = t; break;
+                    case "Head": case "Front": head = t; break;
+                    case "Jaw": jaw = t; break;
+                    case "Tail": tail = t; break;
+                    case "Hip":
+                        legs.Add(t);
+                        int li = legs.Count - 1;
+                        legPhase.Add(Kind == BeastKind.Shalecrawler ? (((li % 2 == 0) == ((li / 2) % 2 == 0)) ? 0f : Mathf.PI) : (li == 0 || li == 3 ? 0f : Mathf.PI));
+                        break;
+                    case "Arm": case "Pincer": claws.Add(t); break;
+                }
             }
-            Hitbox(head, new Vector3(0f, 0f, 0.5f), new Vector3(0.9f, 0.9f, 1.3f));
-
-            for (int i = 0; i < 4; i++)
+            foreach (var part in m.Parts)
             {
-                float sx = i % 2 == 0 ? 0.56f : -0.56f, sz = i < 2 ? 0.95f : -0.95f;
-                var hip = Pivot(body, "Hip", new Vector3(sx * 0.9f, -0.25f, sz));
-                Piece(hip, "Haunch", new Vector3(0f, 0.05f, 0f), Shapes.Lump(new Vector3(0.3f, 0.42f, 0.38f), 7, 5, 0.04f, 25 + i), bark);
-                Piece(hip, "Thigh", Vector3.zero, Shapes.Limb(new Vector3(0f, 0.1f, 0f), new Vector3(0f, -0.82f, i < 2 ? 0.04f : -0.06f), 0.24f, 0.15f, 6), bark);
-                var knee = Pivot(hip, "Knee", new Vector3(0f, -0.82f, i < 2 ? 0.04f : -0.06f));
-                Piece(knee, "Shin", Vector3.zero, Shapes.Limb(Vector3.zero, new Vector3(0f, -0.7f, 0.04f), 0.14f, 0.11f, 6), barkDark);
-                Piece(knee, "Hoof", new Vector3(0f, -0.74f, 0.06f), Shapes.Lump(new Vector3(0.16f, 0.1f, 0.19f), 6, 3, 0.04f, 20 + i), hoof);
-                legs.Add(hip); legPhase.Add(i == 0 || i == 3 ? 0f : Mathf.PI);
+                var go = new GameObject(part.Glow ? "Glow" : "Skin");
+                go.transform.SetParent(made[part.Node], false);
+                go.AddComponent<MeshFilter>().sharedMesh = part.Mesh;
+                var rr = go.AddComponent<MeshRenderer>();
+                if (part.Glow)
+                {
+                    Material gm;
+                    if (!glowMats.TryGetValue(part.Col, out gm)) glowMats[part.Col] = gm = new Material(unlit) { color = part.Col };
+                    rr.sharedMaterial = gm;
+                }
+                else { rr.sharedMaterial = tinted; rends.Add(rr); }
             }
-            tail = Pivot(body, "Tail", new Vector3(0f, 0.15f, -1.45f));
-            Piece(tail, "Tail", Vector3.zero, Shapes.Limb(Vector3.zero, new Vector3(0f, -0.55f, -0.6f), 0.13f, 0.04f, 5), bark);
-            Piece(tail, "Tuft", new Vector3(0f, -0.6f, -0.66f), Shapes.Lump(new Vector3(0.17f, 0.22f, 0.17f), 6, 4, 0.25f, 30), moss);
-            Hitbox(body, Vector3.zero, new Vector3(1.7f, 1.7f, 3.2f));
-        }
-
-        // ---------- Shalecrawler: slate shell, sandy underside, blue crystals, six legs, two pincers ----------
-        void BuildShalecrawler()
-        {
-            Color slate = new Color(0.39f, 0.41f, 0.43f), slateDark = new Color(0.27f, 0.28f, 0.3f), sand = new Color(0.5f, 0.42f, 0.32f),
-                  crystal = new Color(0.4f, 0.66f, 0.9f), eye = new Color(0.55f, 0.95f, 0.9f);
-            body = Pivot(Root.transform, "Body", new Vector3(0f, 0.95f, 0f));
-            Piece(body, "Shell", Vector3.zero, Shapes.Lump(new Vector3(1.35f, 0.58f, 1.15f), 10, 5, 0.12f, 40), slate);
-            Piece(body, "Rim", new Vector3(0f, -0.15f, 0f), Shapes.Lump(new Vector3(1.45f, 0.2f, 1.25f), 10, 3, 0.1f, 41), slateDark);
-            Piece(body, "Under", new Vector3(0f, -0.3f, 0.05f), Shapes.Lump(new Vector3(1.1f, 0.32f, 0.95f), 8, 4, 0.06f, 42), sand);
-            var rnd = new System.Random(43);
-            for (int i = 0; i < 9; i++) // crystal growths along the back
+            switch (Kind)
             {
-                float x = ((float)rnd.NextDouble() - 0.5f) * 1.5f, z = ((float)rnd.NextDouble() - 0.5f) * 1.3f;
-                float h = 0.35f + (float)rnd.NextDouble() * 0.6f;
-                var tip = new Vector3(x * 0.25f, h, z * 0.15f);
-                Piece(body, "Crystal", new Vector3(x, 0.42f - Mathf.Abs(x) * 0.15f, z), Shapes.Spike(Vector3.zero, tip, 0.1f + (float)rnd.NextDouble() * 0.08f, 5), crystal, i % 3 == 0);
+                case BeastKind.Bramblehorn:
+                    Hitbox(body, new Vector3(0f, 0.05f, 0f), new Vector3(1.6f, 1.6f, 3.2f));
+                    Hitbox(head, new Vector3(0f, 0f, 0.55f), new Vector3(0.9f, 0.9f, 1.4f));
+                    break;
+                case BeastKind.Shalecrawler:
+                    Hitbox(body, Vector3.zero, new Vector3(2.9f, 1.3f, 2.5f));
+                    Hitbox(head, new Vector3(0f, 0.1f, 0.7f), new Vector3(2.2f, 1.0f, 1.8f));
+                    break;
+                default:
+                    Hitbox(body, new Vector3(0f, 0.05f, -0.1f), new Vector3(0.8f, 1.0f, 2.3f));
+                    Hitbox(head, new Vector3(0f, 0f, 0.45f), new Vector3(0.55f, 0.6f, 1.1f));
+                    break;
             }
-            head = Pivot(body, "Front", new Vector3(0f, 0.05f, 1.0f));
-            for (int s = -1; s <= 1; s += 2)
-            {
-                Piece(head, "Stalk", Vector3.zero, Shapes.Limb(new Vector3(0.25f * s, 0.15f, 0f), new Vector3(0.32f * s, 0.6f, 0.12f), 0.05f, 0.04f, 4), slateDark);
-                Piece(head, "Eye", new Vector3(0.32f * s, 0.64f, 0.12f), Shapes.Lump(Vector3.one * 0.07f, 6, 3, 0f, 2), eye, true);
-                var arm = Pivot(head, "Arm", new Vector3(0.7f * s, 0f, 0.1f));
-                Piece(arm, "Upper", Vector3.zero, Shapes.Limb(Vector3.zero, new Vector3(0.3f * s, 0.12f, 0.75f), 0.18f, 0.15f, 5), slate);
-                var claw = Pivot(arm, "Claw", new Vector3(0.3f * s, 0.12f, 0.75f));
-                Piece(claw, "Palm", new Vector3(0f, 0f, 0.22f), Shapes.Lump(new Vector3(0.3f, 0.25f, 0.38f), 7, 4, 0.05f, 50 + s), slate);
-                Piece(claw, "Jaw", new Vector3(0f, 0.06f, 0.42f), Shapes.Spike(Vector3.zero, new Vector3(-0.08f * s, 0.08f, 0.62f), 0.14f, 4), slateDark);
-                var lower = Pivot(claw, "Pincer", new Vector3(0f, -0.08f, 0.42f));
-                Piece(lower, "Jaw", Vector3.zero, Shapes.Spike(Vector3.zero, new Vector3(-0.08f * s, -0.05f, 0.52f), 0.11f, 4), slateDark);
-                claws.Add(arm); claws.Add(lower);
-            }
-            Hitbox(head, new Vector3(0f, 0.1f, 0.7f), new Vector3(2.2f, 1.0f, 1.8f));
-            for (int i = 0; i < 6; i++)
-            {
-                int s = i % 2 == 0 ? 1 : -1; float z = 0.55f - (i / 2) * 0.55f;
-                var hip = Pivot(body, "Hip", new Vector3(1.05f * s, -0.12f, z));
-                Piece(hip, "Upper", Vector3.zero, Shapes.Limb(Vector3.zero, new Vector3(0.55f * s, 0.35f, 0f), 0.11f, 0.09f, 5), slate);
-                var knee = Pivot(hip, "Knee", new Vector3(0.55f * s, 0.35f, 0f));
-                Piece(knee, "Lower", Vector3.zero, Shapes.Limb(Vector3.zero, new Vector3(0.28f * s, -1.15f, 0f), 0.09f, 0.03f, 5), slateDark);
-                legs.Add(hip); legPhase.Add((i % 2 == 0) == ((i / 2) % 2 == 0) ? 0f : Mathf.PI);
-            }
-            Hitbox(body, Vector3.zero, new Vector3(2.8f, 1.3f, 2.4f));
-        }
-
-        // ---------- Gloomstalker: lean dusk-violet hound with phantom-blue stripes ----------
-        void BuildGloomstalker()
-        {
-            Color fur = new Color(0.2f, 0.18f, 0.26f), furDark = new Color(0.13f, 0.12f, 0.17f), mane = new Color(0.28f, 0.25f, 0.36f), glowBlue = new Color(0.45f, 0.82f, 1f);
-            body = Pivot(Root.transform, "Body", new Vector3(0f, 1.15f, 0f));
-            Piece(body, "Chest", new Vector3(0f, 0.05f, 0.45f), Shapes.Lump(new Vector3(0.38f, 0.48f, 0.58f), 8, 5, 0.05f, 60), fur);
-            Piece(body, "Waist", new Vector3(0f, 0.1f, -0.5f), Shapes.Lump(new Vector3(0.26f, 0.3f, 0.62f), 8, 5, 0.05f, 61), furDark);
-            Piece(body, "Haunch", new Vector3(0f, 0.02f, -0.85f), Shapes.Lump(new Vector3(0.33f, 0.36f, 0.32f), 7, 5, 0.05f, 66), fur);
-            Piece(body, "Mane", new Vector3(0f, 0.38f, 0.5f), Shapes.Lump(new Vector3(0.38f, 0.28f, 0.55f), 8, 4, 0.3f, 62), mane);
-            for (int i = 0; i < 6; i++) // glowing stripes down the spine
-                Piece(body, "Stripe", new Vector3(0f, 0.38f - i * 0.02f, 0.2f - i * 0.22f), Shapes.Lump(new Vector3(0.28f - i * 0.02f, 0.035f, 0.05f), 6, 3, 0f, 3), glowBlue, true);
-            for (int i = 0; i < 4; i++)
-                Piece(body, "Spine", new Vector3(0f, 0.5f - i * 0.04f, 0.6f - i * 0.3f), Shapes.Spike(Vector3.zero, new Vector3(0f, 0.25f, -0.15f), 0.06f, 4), furDark);
-
-            head = Pivot(body, "Head", new Vector3(0f, 0.3f, 1.05f));
-            Piece(head, "Skull", new Vector3(0f, 0f, 0.25f), Shapes.Lump(new Vector3(0.28f, 0.28f, 0.38f), 7, 5, 0.07f, 63), fur);
-            Piece(head, "Muzzle", new Vector3(0f, -0.06f, 0.68f), Shapes.Lump(new Vector3(0.14f, 0.13f, 0.38f), 6, 4, 0.03f, 64), furDark);
-            Piece(head, "Nose", new Vector3(0f, -0.02f, 1.04f), Shapes.Lump(new Vector3(0.06f, 0.05f, 0.05f), 6, 3, 0f, 67), furDark);
-            jaw = Pivot(head, "Jaw", new Vector3(0f, -0.16f, 0.4f));
-            Piece(jaw, "Jaw", new Vector3(0f, 0f, 0.3f), Shapes.Lump(new Vector3(0.12f, 0.05f, 0.34f), 6, 3, 0.03f, 65), furDark);
-            for (int s = -1; s <= 1; s += 2)
-            {
-                Piece(head, "Ear", new Vector3(0.16f * s, 0.2f, 0.1f), Shapes.Spike(Vector3.zero, new Vector3(0.08f * s, 0.42f, -0.18f), 0.08f, 4), mane);
-                Piece(head, "Eye", new Vector3(0.14f * s, 0.08f, 0.5f), Shapes.Lump(new Vector3(0.05f, 0.035f, 0.05f), 6, 3, 0f, 4), glowBlue, true);
-            }
-            Hitbox(head, new Vector3(0f, 0f, 0.35f), new Vector3(0.6f, 0.6f, 1.0f));
-            for (int i = 0; i < 4; i++)
-            {
-                float sx = i % 2 == 0 ? 0.3f : -0.3f, sz = i < 2 ? 0.55f : -0.75f;
-                var hip = Pivot(body, "Hip", new Vector3(sx, -0.15f, sz));
-                Piece(hip, "Thigh", Vector3.zero, Shapes.Limb(new Vector3(0f, 0.1f, 0f), new Vector3(0f, -0.5f, i < 2 ? 0.05f : -0.15f), 0.15f, 0.09f, 5), fur);
-                var knee = Pivot(hip, "Knee", new Vector3(0f, -0.5f, i < 2 ? 0.05f : -0.15f));
-                Piece(knee, "Shin", Vector3.zero, Shapes.Limb(Vector3.zero, new Vector3(0f, -0.5f, i < 2 ? 0f : 0.15f), 0.08f, 0.06f, 5), furDark);
-                Piece(knee, "Paw", new Vector3(0f, -0.52f, i < 2 ? 0.05f : 0.2f), Shapes.Lump(new Vector3(0.1f, 0.05f, 0.14f), 6, 3, 0.05f, 70 + i), furDark);
-                legs.Add(hip); legPhase.Add(i == 0 || i == 3 ? 0f : Mathf.PI);
-            }
-            tail = Pivot(body, "Tail", new Vector3(0f, 0.1f, -1.05f));
-            Piece(tail, "Tail", Vector3.zero, Shapes.Limb(Vector3.zero, new Vector3(0f, 0.15f, -0.95f), 0.09f, 0.03f, 5), furDark);
-            Piece(tail, "Wisp", new Vector3(0f, 0.17f, -1.0f), Shapes.Lump(new Vector3(0.09f, 0.09f, 0.16f), 6, 3, 0.2f, 5), glowBlue, true);
-            Hitbox(body, new Vector3(0f, 0.05f, 0f), new Vector3(0.9f, 1.0f, 2.2f));
         }
 
         // ---------- updates from the server ----------

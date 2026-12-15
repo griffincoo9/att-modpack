@@ -14,6 +14,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="hingeblade.bin" LogicalName="TownshipHunts.hingeblade.bin" />
+    <EmbeddedResource Include="beasts.bin" LogicalName="TownshipHunts.beasts.bin" />
     <Compile Include="../Shared/GameMessage.cs" />
   </ItemGroup>
   <ItemGroup>
