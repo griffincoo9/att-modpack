@@ -5,6 +5,8 @@ using UnityEngine;
 
 namespace TownshipHunts
 {
+    // Smooth, rounded shapes in the style of A Township Tale's own creatures: shared vertices so the
+    // shading is soft, enough detail for clean curves, and gentle bumps instead of sharp facets.
     public static class Shapes
     {
         static readonly List<Vector3> v = new List<Vector3>();
@@ -19,62 +21,116 @@ namespace TownshipHunts
             return m;
         }
 
-        static void Tri(Vector3 a, Vector3 b, Vector3 c) { int i = v.Count; v.Add(a); v.Add(b); v.Add(c); t.Add(i); t.Add(i + 1); t.Add(i + 2); }
-        static void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d) { Tri(a, b, c); Tri(a, c, d); }
+        static void Tri(int a, int b, int c) { t.Add(a); t.Add(b); t.Add(c); }
 
-        // A rough faceted lump (body, head, rock). Each vertex pushed a little in or out so no two look alike.
+        // smooth noise on a direction, so bumps are broad and soft
+        static float Bumps(Vector3 d, int seed)
+        {
+            float s = seed * 1.618f;
+            return Mathf.Sin(d.x * 3.1f + s) * Mathf.Sin(d.y * 2.7f + s * 0.7f) * 0.5f
+                 + Mathf.Sin(d.z * 4.3f + s * 1.3f + d.x * 1.9f) * 0.3f
+                 + Mathf.Sin((d.x + d.y + d.z) * 5.7f + s * 2.1f) * 0.2f;
+        }
+
+        // A rounded body part (body, head, haunch, rock).
         public static Mesh Lump(Vector3 radii, int around, int up, float rough, int seed)
         {
-            var rnd = new System.Random(seed);
-            var g = new Vector3[up + 1, around];
-            for (int j = 0; j <= up; j++)
+            around = Mathf.Max(around * 2, 12); up = Mathf.Max(up * 2, 8);
+            int top = 0; v.Add(new Vector3(0f, radii.y, 0f) * (1f + Bumps(Vector3.up, seed) * rough));
+            for (int j = 1; j < up; j++)
             {
-                float lat = Mathf.PI * j / up - Mathf.PI / 2f;
+                float lat = Mathf.PI / 2f - Mathf.PI * j / up;
                 for (int i = 0; i < around; i++)
                 {
                     float lon = Mathf.PI * 2f * i / around;
-                    float k = (j == 0 || j == up) ? 1f : 1f + ((float)rnd.NextDouble() - 0.5f) * 2f * rough;
-                    g[j, i] = new Vector3(Mathf.Cos(lat) * Mathf.Sin(lon) * radii.x, Mathf.Sin(lat) * radii.y, Mathf.Cos(lat) * Mathf.Cos(lon) * radii.z) * k;
+                    var d = new Vector3(Mathf.Cos(lat) * Mathf.Sin(lon), Mathf.Sin(lat), Mathf.Cos(lat) * Mathf.Cos(lon));
+                    v.Add(Vector3.Scale(d, radii) * (1f + Bumps(d, seed) * rough));
                 }
             }
-            for (int j = 0; j < up; j++)
+            int bottom = v.Count; v.Add(new Vector3(0f, -radii.y, 0f) * (1f + Bumps(Vector3.down, seed) * rough));
+            for (int i = 0; i < around; i++) { int n = (i + 1) % around; Tri(top, 1 + i, 1 + n); }
+            for (int j = 0; j < up - 2; j++)
                 for (int i = 0; i < around; i++)
                 {
-                    int n = (i + 1) % around;
-                    if (j == 0) Tri(g[0, 0], g[1, n], g[1, i]);
-                    else if (j == up - 1) Tri(g[j, i], g[j, n], g[up, 0]);
-                    else Quad(g[j, i], g[j, n], g[j + 1, n], g[j + 1, i]);
+                    int n = (i + 1) % around, a = 1 + j * around;
+                    Tri(a + i, a + around + i, a + around + n); Tri(a + i, a + around + n, a + n);
                 }
+            int last = 1 + (up - 2) * around;
+            for (int i = 0; i < around; i++) { int n = (i + 1) % around; Tri(last + i, bottom, last + n); }
             return Finish("Lump");
         }
 
-        // A tapered limb from a to b (horns, legs, tails).
+        // A rounded, slightly muscled limb from a to b (legs, horns, tails).
         public static Mesh Limb(Vector3 a, Vector3 b, float ra, float rb, int sides)
         {
+            sides = Mathf.Max(sides * 2, 8);
             var axis = (b - a).normalized;
             var side = Vector3.Cross(axis, Mathf.Abs(axis.y) > 0.9f ? Vector3.right : Vector3.up).normalized;
             var up = Vector3.Cross(side, axis);
-            var ca = new Vector3[sides]; var cb = new Vector3[sides];
-            for (int i = 0; i < sides; i++)
+            float[] at = { 0f, 0.3f, 0.65f, 1f };
+            float[] rad = { ra, Mathf.Lerp(ra, rb, 0.3f) * 1.08f, Mathf.Lerp(ra, rb, 0.65f) * 1.03f, rb };
+            int capA = v.Count; v.Add(a - axis * ra * 0.7f);
+            int ring0 = v.Count;
+            for (int r = 0; r < at.Length; r++)
             {
-                float ang = Mathf.PI * 2f * i / sides;
-                var dir = side * Mathf.Cos(ang) + up * Mathf.Sin(ang);
-                ca[i] = a + dir * ra; cb[i] = b + dir * rb;
+                var c = Vector3.Lerp(a, b, at[r]);
+                for (int i = 0; i < sides; i++)
+                {
+                    float ang = Mathf.PI * 2f * i / sides;
+                    v.Add(c + (side * Mathf.Cos(ang) + up * Mathf.Sin(ang)) * Mathf.Max(rad[r], 0.002f));
+                }
             }
+            int capB = v.Count; v.Add(b + axis * rb * 0.7f);
             for (int i = 0; i < sides; i++)
             {
                 int n = (i + 1) % sides;
-                Quad(ca[i], cb[i], cb[n], ca[n]);
-                Tri(a - axis * ra * 0.6f, ca[i], ca[n]);
-                if (rb > 0.001f) Tri(b + axis * rb * 0.6f, cb[n], cb[i]);
+                Tri(capA, ring0 + n, ring0 + i);
+                for (int r = 0; r < at.Length - 1; r++)
+                {
+                    int p0 = ring0 + r * sides, p1 = p0 + sides;
+                    Tri(p0 + i, p0 + n, p1 + n); Tri(p0 + i, p1 + n, p1 + i);
+                }
+                int l = ring0 + (at.Length - 1) * sides;
+                Tri(l + i, l + n, capB);
             }
             return Finish("Limb");
         }
 
-        // A sharp spike (crystal, claw, ear).
+        // A tapering point (crystal, claw, ear, horn tip).
         public static Mesh Spike(Vector3 baseAt, Vector3 tip, float r, int sides)
         {
-            return Limb(baseAt, tip, r, 0f, sides);
+            return Limb(baseAt, tip, r, r * 0.06f, sides);
+        }
+
+        // Paints UVs so each part reads one column of the beast's palette, lighter towards its top.
+        public static void Paint(Mesh m, int column, int columns)
+        {
+            var verts = m.vertices; var uv = new Vector2[verts.Length];
+            var b = m.bounds; float lo = b.min.y, h = Mathf.Max(0.001f, b.size.y);
+            float u = (column + 0.5f) / columns;
+            for (int i = 0; i < verts.Length; i++) uv[i] = new Vector2(u, 0.08f + 0.84f * (verts[i].y - lo) / h);
+            m.uv = uv;
+        }
+
+        // A painted palette: one soft vertical gradient per colour, with a little brush-like variation.
+        public static Texture2D Palette(List<Color> cols, int seed)
+        {
+            const int cw = 8, h = 64;
+            var tex = new Texture2D(Mathf.Max(1, cols.Count) * cw, h, TextureFormat.RGB24, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear, name = "Beast paint" };
+            var rnd = new System.Random(seed);
+            for (int c = 0; c < cols.Count; c++)
+                for (int y = 0; y < h; y++)
+                {
+                    float k = (float)y / (h - 1);
+                    float shade = Mathf.Lerp(0.72f, 1.12f, Mathf.SmoothStep(0f, 1f, k));
+                    float n = 1f + ((float)rnd.NextDouble() - 0.5f) * 0.05f;
+                    var col = cols[c] * shade * n;
+                    col = Color.Lerp(col, new Color(col.r * 1.04f, col.g * 1.01f, col.b * 0.95f), k * 0.5f); // warmer where the light falls
+                    col.a = 1f;
+                    for (int x = 0; x < cw; x++) tex.SetPixel(c * cw + x, y, col);
+                }
+            tex.Apply();
+            return tex;
         }
     }
 
@@ -86,20 +142,32 @@ namespace TownshipHunts
         readonly List<float> legPhase = new List<float>();
         readonly List<Transform> claws = new List<Transform>();
         readonly List<Renderer> rends = new List<Renderer>();
-        readonly List<Color> baseCols = new List<Color>();
 
         Vector3 pos, lastPos, goalPos; float yaw, goalYaw; public BeastPhase Phase; float phaseAt; float speed; float walk;
         float hurtAt = -9f, actAt = -9f; string act = "";
         public float HpFrac = 1f;
 
         static Shader lit, unlit;
+        static readonly Dictionary<Color, Material> glowMats = new Dictionary<Color, Material>();
 
-        static Material Mat(Color c, bool glow)
+        // every beast kind has its own colour list; parts point into it
+        static readonly Color[][] palettes =
         {
+            new[] { new Color(0.4f, 0.28f, 0.19f), new Color(0.28f, 0.2f, 0.14f), new Color(0.38f, 0.5f, 0.22f), new Color(0.84f, 0.76f, 0.58f), new Color(0.58f, 0.44f, 0.31f), new Color(0.2f, 0.16f, 0.13f) },
+            new[] { new Color(0.42f, 0.44f, 0.46f), new Color(0.29f, 0.3f, 0.33f), new Color(0.56f, 0.47f, 0.35f), new Color(0.42f, 0.68f, 0.92f) },
+            new[] { new Color(0.24f, 0.21f, 0.31f), new Color(0.15f, 0.14f, 0.2f), new Color(0.33f, 0.29f, 0.42f), new Color(0.52f, 0.47f, 0.58f) },
+        };
+        static readonly Material[] beastMats = new Material[3];
+        Material tinted;
+
+        static Material BeastMat(BeastKind k)
+        {
+            int i = (int)k;
+            if (beastMats[i] != null) return beastMats[i];
             if (lit == null) { lit = Shader.Find("Township Tale/Cheap/SimpleStandard") ?? Shader.Find("Standard"); unlit = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color") ?? lit; }
-            var m = new Material(glow ? unlit : lit) { color = c };
-            if (!glow && m.HasProperty("_Glossiness")) m.SetFloat("_Glossiness", 0.08f);
-            return m;
+            var m = new Material(lit) { name = k + " paint", color = Color.white, mainTexture = Shapes.Palette(new List<Color>(palettes[i]), 90 + i) };
+            if (m.HasProperty("_Glossiness")) m.SetFloat("_Glossiness", 0.1f);
+            return beastMats[i] = m;
         }
 
         Transform Piece(Transform parent, string name, Vector3 at, Mesh mesh, Color col, bool glow = false)
@@ -111,8 +179,22 @@ namespace TownshipHunts
             {
                 go.AddComponent<MeshFilter>().sharedMesh = mesh;
                 var r = go.AddComponent<MeshRenderer>();
-                r.sharedMaterial = Mat(col, glow);
-                if (!glow) { rends.Add(r); baseCols.Add(col); }
+                if (glow)
+                {
+                    if (lit == null) BeastMat(Kind);
+                    Material gm;
+                    if (!glowMats.TryGetValue(col, out gm)) glowMats[col] = gm = new Material(unlit) { color = col };
+                    r.sharedMaterial = gm;
+                }
+                else
+                {
+                    var pal = palettes[(int)Kind]; int best = 0; float bd = float.MaxValue;
+                    for (int i = 0; i < pal.Length; i++) { float d = Mathf.Abs(pal[i].r - col.r) + Mathf.Abs(pal[i].g - col.g) + Mathf.Abs(pal[i].b - col.b); if (d < bd) { bd = d; best = i; } }
+                    Shapes.Paint(mesh, best, pal.Length);
+                    if (tinted == null) tinted = new Material(BeastMat(Kind));
+                    r.sharedMaterial = tinted;
+                    rends.Add(r);
+                }
             }
             return go.transform;
         }
@@ -144,10 +226,11 @@ namespace TownshipHunts
         {
             Color bark = new Color(0.37f, 0.26f, 0.18f), barkDark = new Color(0.26f, 0.18f, 0.13f), moss = new Color(0.36f, 0.45f, 0.21f),
                   horn = new Color(0.8f, 0.72f, 0.56f), snout = new Color(0.52f, 0.4f, 0.29f), hoof = new Color(0.17f, 0.14f, 0.12f), amber = new Color(1f, 0.7f, 0.22f);
-            body = Pivot(Root.transform, "Body", new Vector3(0f, 1.65f, 0f));
-            Piece(body, "Hide", Vector3.zero, Shapes.Lump(new Vector3(0.85f, 0.78f, 1.55f), 9, 6, 0.08f, 11), bark);
-            Piece(body, "Moss", new Vector3(0f, 0.5f, -0.05f), Shapes.Lump(new Vector3(0.72f, 0.36f, 1.3f), 9, 5, 0.18f, 12), moss);
-            Piece(body, "Belly", new Vector3(0f, -0.38f, 0.1f), Shapes.Lump(new Vector3(0.6f, 0.4f, 1.1f), 8, 4, 0.06f, 13), barkDark);
+            body = Pivot(Root.transform, "Body", new Vector3(0f, 1.85f, 0f));
+            Piece(body, "Hide", Vector3.zero, Shapes.Lump(new Vector3(0.74f, 0.7f, 1.4f), 9, 6, 0.06f, 11), bark);
+            Piece(body, "Shoulders", new Vector3(0f, 0.12f, 0.75f), Shapes.Lump(new Vector3(0.78f, 0.74f, 0.7f), 8, 5, 0.06f, 16), bark);
+            Piece(body, "Moss", new Vector3(0f, 0.5f, 0.05f), Shapes.Lump(new Vector3(0.64f, 0.34f, 1.3f), 9, 5, 0.16f, 12), moss);
+            Piece(body, "Belly", new Vector3(0f, -0.34f, 0.1f), Shapes.Lump(new Vector3(0.54f, 0.36f, 1.05f), 8, 4, 0.05f, 13), barkDark);
             for (int i = 0; i < 5; i++) // little saplings growing out of the moss
                 Piece(body, "Sprig", new Vector3((i % 2 == 0 ? 0.25f : -0.3f), 0.78f, -0.8f + i * 0.38f), Shapes.Spike(Vector3.zero, new Vector3(0.05f * (i - 2), 0.35f + 0.08f * (i % 3), 0f), 0.06f, 4), moss * 0.85f);
 
@@ -171,11 +254,12 @@ namespace TownshipHunts
             for (int i = 0; i < 4; i++)
             {
                 float sx = i % 2 == 0 ? 0.56f : -0.56f, sz = i < 2 ? 0.95f : -0.95f;
-                var hip = Pivot(body, "Hip", new Vector3(sx, -0.3f, sz));
-                Piece(hip, "Thigh", Vector3.zero, Shapes.Limb(new Vector3(0f, 0.1f, 0f), new Vector3(0f, -0.72f, 0f), 0.26f, 0.17f, 6), bark);
-                var knee = Pivot(hip, "Knee", new Vector3(0f, -0.72f, 0f));
-                Piece(knee, "Shin", Vector3.zero, Shapes.Limb(Vector3.zero, new Vector3(0f, -0.6f, 0.04f), 0.16f, 0.12f, 6), barkDark);
-                Piece(knee, "Hoof", new Vector3(0f, -0.64f, 0.06f), Shapes.Lump(new Vector3(0.17f, 0.09f, 0.2f), 6, 3, 0.05f, 20 + i), hoof);
+                var hip = Pivot(body, "Hip", new Vector3(sx * 0.9f, -0.25f, sz));
+                Piece(hip, "Haunch", new Vector3(0f, 0.05f, 0f), Shapes.Lump(new Vector3(0.3f, 0.42f, 0.38f), 7, 5, 0.04f, 25 + i), bark);
+                Piece(hip, "Thigh", Vector3.zero, Shapes.Limb(new Vector3(0f, 0.1f, 0f), new Vector3(0f, -0.82f, i < 2 ? 0.04f : -0.06f), 0.24f, 0.15f, 6), bark);
+                var knee = Pivot(hip, "Knee", new Vector3(0f, -0.82f, i < 2 ? 0.04f : -0.06f));
+                Piece(knee, "Shin", Vector3.zero, Shapes.Limb(Vector3.zero, new Vector3(0f, -0.7f, 0.04f), 0.14f, 0.11f, 6), barkDark);
+                Piece(knee, "Hoof", new Vector3(0f, -0.74f, 0.06f), Shapes.Lump(new Vector3(0.16f, 0.1f, 0.19f), 6, 3, 0.04f, 20 + i), hoof);
                 legs.Add(hip); legPhase.Add(i == 0 || i == 3 ? 0f : Mathf.PI);
             }
             tail = Pivot(body, "Tail", new Vector3(0f, 0.15f, -1.45f));
@@ -206,16 +290,16 @@ namespace TownshipHunts
             {
                 Piece(head, "Stalk", Vector3.zero, Shapes.Limb(new Vector3(0.25f * s, 0.15f, 0f), new Vector3(0.32f * s, 0.6f, 0.12f), 0.05f, 0.04f, 4), slateDark);
                 Piece(head, "Eye", new Vector3(0.32f * s, 0.64f, 0.12f), Shapes.Lump(Vector3.one * 0.07f, 6, 3, 0f, 2), eye, true);
-                var arm = Pivot(head, "Arm", new Vector3(0.72f * s, -0.05f, -0.05f));
-                Piece(arm, "Upper", Vector3.zero, Shapes.Limb(Vector3.zero, new Vector3(0.25f * s, 0.05f, 0.65f), 0.16f, 0.13f, 5), slate);
-                var claw = Pivot(arm, "Claw", new Vector3(0.25f * s, 0.05f, 0.65f));
-                Piece(claw, "Palm", new Vector3(0f, 0f, 0.15f), Shapes.Lump(new Vector3(0.22f, 0.18f, 0.28f), 7, 4, 0.06f, 50 + s), slate);
-                Piece(claw, "Jaw", new Vector3(0f, 0.04f, 0.3f), Shapes.Spike(Vector3.zero, new Vector3(-0.05f * s, 0.06f, 0.45f), 0.1f, 4), slateDark);
-                var lower = Pivot(claw, "Pincer", new Vector3(0f, -0.06f, 0.3f));
-                Piece(lower, "Jaw", Vector3.zero, Shapes.Spike(Vector3.zero, new Vector3(-0.05f * s, -0.04f, 0.38f), 0.08f, 4), slateDark);
+                var arm = Pivot(head, "Arm", new Vector3(0.7f * s, 0f, 0.1f));
+                Piece(arm, "Upper", Vector3.zero, Shapes.Limb(Vector3.zero, new Vector3(0.3f * s, 0.12f, 0.75f), 0.18f, 0.15f, 5), slate);
+                var claw = Pivot(arm, "Claw", new Vector3(0.3f * s, 0.12f, 0.75f));
+                Piece(claw, "Palm", new Vector3(0f, 0f, 0.22f), Shapes.Lump(new Vector3(0.3f, 0.25f, 0.38f), 7, 4, 0.05f, 50 + s), slate);
+                Piece(claw, "Jaw", new Vector3(0f, 0.06f, 0.42f), Shapes.Spike(Vector3.zero, new Vector3(-0.08f * s, 0.08f, 0.62f), 0.14f, 4), slateDark);
+                var lower = Pivot(claw, "Pincer", new Vector3(0f, -0.08f, 0.42f));
+                Piece(lower, "Jaw", Vector3.zero, Shapes.Spike(Vector3.zero, new Vector3(-0.08f * s, -0.05f, 0.52f), 0.11f, 4), slateDark);
                 claws.Add(arm); claws.Add(lower);
             }
-            Hitbox(head, new Vector3(0f, 0f, 0.3f), new Vector3(2.0f, 0.9f, 1.2f));
+            Hitbox(head, new Vector3(0f, 0.1f, 0.7f), new Vector3(2.2f, 1.0f, 1.8f));
             for (int i = 0; i < 6; i++)
             {
                 int s = i % 2 == 0 ? 1 : -1; float z = 0.55f - (i / 2) * 0.55f;
@@ -233,8 +317,9 @@ namespace TownshipHunts
         {
             Color fur = new Color(0.2f, 0.18f, 0.26f), furDark = new Color(0.13f, 0.12f, 0.17f), mane = new Color(0.28f, 0.25f, 0.36f), glowBlue = new Color(0.45f, 0.82f, 1f);
             body = Pivot(Root.transform, "Body", new Vector3(0f, 1.15f, 0f));
-            Piece(body, "Chest", new Vector3(0f, 0.05f, 0.45f), Shapes.Lump(new Vector3(0.45f, 0.5f, 0.65f), 8, 5, 0.08f, 60), fur);
-            Piece(body, "Waist", new Vector3(0f, 0.05f, -0.45f), Shapes.Lump(new Vector3(0.34f, 0.36f, 0.62f), 8, 5, 0.08f, 61), furDark);
+            Piece(body, "Chest", new Vector3(0f, 0.05f, 0.45f), Shapes.Lump(new Vector3(0.38f, 0.48f, 0.58f), 8, 5, 0.05f, 60), fur);
+            Piece(body, "Waist", new Vector3(0f, 0.1f, -0.5f), Shapes.Lump(new Vector3(0.26f, 0.3f, 0.62f), 8, 5, 0.05f, 61), furDark);
+            Piece(body, "Haunch", new Vector3(0f, 0.02f, -0.85f), Shapes.Lump(new Vector3(0.33f, 0.36f, 0.32f), 7, 5, 0.05f, 66), fur);
             Piece(body, "Mane", new Vector3(0f, 0.38f, 0.5f), Shapes.Lump(new Vector3(0.38f, 0.28f, 0.55f), 8, 4, 0.3f, 62), mane);
             for (int i = 0; i < 6; i++) // glowing stripes down the spine
                 Piece(body, "Stripe", new Vector3(0f, 0.38f - i * 0.02f, 0.2f - i * 0.22f), Shapes.Lump(new Vector3(0.28f - i * 0.02f, 0.035f, 0.05f), 6, 3, 0f, 3), glowBlue, true);
@@ -243,13 +328,14 @@ namespace TownshipHunts
 
             head = Pivot(body, "Head", new Vector3(0f, 0.3f, 1.05f));
             Piece(head, "Skull", new Vector3(0f, 0f, 0.25f), Shapes.Lump(new Vector3(0.28f, 0.28f, 0.38f), 7, 5, 0.07f, 63), fur);
-            Piece(head, "Muzzle", new Vector3(0f, -0.05f, 0.6f), Shapes.Lump(new Vector3(0.17f, 0.15f, 0.28f), 6, 4, 0.05f, 64), furDark);
+            Piece(head, "Muzzle", new Vector3(0f, -0.06f, 0.68f), Shapes.Lump(new Vector3(0.14f, 0.13f, 0.38f), 6, 4, 0.03f, 64), furDark);
+            Piece(head, "Nose", new Vector3(0f, -0.02f, 1.04f), Shapes.Lump(new Vector3(0.06f, 0.05f, 0.05f), 6, 3, 0f, 67), furDark);
             jaw = Pivot(head, "Jaw", new Vector3(0f, -0.16f, 0.4f));
-            Piece(jaw, "Jaw", new Vector3(0f, 0f, 0.2f), Shapes.Lump(new Vector3(0.14f, 0.06f, 0.26f), 6, 3, 0.04f, 65), furDark);
+            Piece(jaw, "Jaw", new Vector3(0f, 0f, 0.3f), Shapes.Lump(new Vector3(0.12f, 0.05f, 0.34f), 6, 3, 0.03f, 65), furDark);
             for (int s = -1; s <= 1; s += 2)
             {
                 Piece(head, "Ear", new Vector3(0.16f * s, 0.2f, 0.1f), Shapes.Spike(Vector3.zero, new Vector3(0.08f * s, 0.42f, -0.18f), 0.08f, 4), mane);
-                Piece(head, "Eye", new Vector3(0.15f * s, 0.07f, 0.52f), Shapes.Lump(new Vector3(0.05f, 0.035f, 0.05f), 6, 3, 0f, 4), glowBlue, true);
+                Piece(head, "Eye", new Vector3(0.14f * s, 0.08f, 0.5f), Shapes.Lump(new Vector3(0.05f, 0.035f, 0.05f), 6, 3, 0f, 4), glowBlue, true);
             }
             Hitbox(head, new Vector3(0f, 0f, 0.35f), new Vector3(0.6f, 0.6f, 1.0f));
             for (int i = 0; i < 4; i++)
@@ -380,13 +466,12 @@ namespace TownshipHunts
             Tint(now);
         }
 
-        float BodyY() { return Kind == BeastKind.Bramblehorn ? 1.65f : Kind == BeastKind.Shalecrawler ? 0.95f : 1.15f; }
+        float BodyY() { return Kind == BeastKind.Bramblehorn ? 1.85f : Kind == BeastKind.Shalecrawler ? 0.95f : 1.15f; }
 
         void Tint(float now)
         {
             float h = Mathf.Clamp01(1f - (now - hurtAt) / 0.3f);
-            for (int i = 0; i < rends.Count; i++)
-                if (rends[i] != null) rends[i].material.color = Color.Lerp(baseCols[i], new Color(0.85f, 0.25f, 0.18f), h * 0.6f);
+            if (tinted != null) tinted.color = Color.Lerp(Color.white, new Color(1f, 0.45f, 0.38f), h * 0.7f);
         }
     }
 
