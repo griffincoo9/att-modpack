@@ -23,7 +23,7 @@ namespace TownshipHunts
         public NetworkPrefab Prefab;
         public Vector3 ForeGrip, SwordEnd, AxeTipLocal;
         public float Mass = 6f;
-        public Vector3 HaftC, HaftS, HeadC, HeadS, BladeC, BladeS;
+        public Vector3 HaftC, HaftS, HeadC, HeadS, BladeC, BladeS, FrameC, FrameS;
         public Vector3[] EdgeAt = new Vector3[0]; public Vector3[] EdgeFacing = new Vector3[0]; public float EdgeLength = 0.46f;
         public System.Type Component;
         GameObject staging; bool done;
@@ -46,8 +46,9 @@ namespace TownshipHunts
         public static readonly WeaponArt Twin = new WeaponArt
         {
             SpawnName = "Twinedge", Resource = "TownshipHunts.twinedge.bin", Component = typeof(Twinedge), Mass = 6.5f,
-            ForeGrip = new Vector3(0f, 0f, 0.27f), SwordEnd = new Vector3(0f, -0.03f, 2.2f), AxeTipLocal = new Vector3(0f, 0f, 1.35f),
-            HaftC = new Vector3(0f, -0.14f, 0.55f), HaftS = new Vector3(0.12f, 0.3f, 1.26f),
+            ForeGrip = new Vector3(0f, 0f, 0.27f), SwordEnd = new Vector3(0f, -0.03f, 2.2f), AxeTipLocal = new Vector3(0f, 0f, 1.6f),
+            HaftC = new Vector3(0f, -0.07f, 0.28f), HaftS = new Vector3(0.07f, 0.14f, 0.72f),
+            FrameC = new Vector3(0f, -0.146f, 0.77f), FrameS = new Vector3(0.12f, 0.33f, 0.74f),
             HeadC = new Vector3(0f, 0.155f, 0.934f), HeadS = new Vector3(0.05f, 0.4f, 0.83f),
             BladeC = new Vector3(0f, -0.03f, 1.706f), BladeS = new Vector3(0.1f, 0.4f, 1.12f),
             EdgeAt = new[] { new Vector3(0f, 0.33f, 0.55f) }, EdgeFacing = new[] { Vector3.up }, EdgeLength = 0.75f,
@@ -142,6 +143,8 @@ namespace TownshipHunts
                 Box(go, "Haft", HaftC, HaftS);
                 Box(go.transform.Find("Hingeblade look/Axe_Head").gameObject, "Axe head", HeadC, HeadS);
                 Box(go.transform.Find("Hingeblade look/Sword").gameObject, "Blade", BladeC, BladeS);
+                var frame = go.transform.Find("Hingeblade look/Head");
+                if (frame != null && FrameS != Vector3.zero) Box(frame.gameObject, "Frame", FrameC, FrameS);
                 // the axe head chops trees through the game's own impact system, like the game's felling axes
                 var tool = go.AddComponent<ATT_Workshop_Utilities.ImpactTool>();
                 tool.damage = 1.5f; tool.dualHandedMultiplier = 1.3f; tool.singleHandedMultiplier = 0.7f;
@@ -227,7 +230,7 @@ namespace TownshipHunts
         float switchAt = -9f, downAt = -1f, lastHit, burstCharge;
         bool wasPulled, bursting;
         uint entityId;
-        HingeVoice voice; bool moving; Vector3 lastSwordPos, lastTip;
+        HingeVoice voice; bool moving; Dictionary<string, Transform> lookParts; Vector3 lastSwordPos, lastTip;
         static readonly Dictionary<uint, Hingeblade> byEntity = new Dictionary<uint, Hingeblade>();
 
         void Init()
@@ -381,8 +384,17 @@ namespace TownshipHunts
             HingebladeArt.Clip c;
             if (!Art.Clips.TryGetValue(clipName, out c)) return;
             float f = clipT * (c.Frames - 1); int i = Mathf.Clamp((int)f, 0, c.Frames - 1), j = Mathf.Min(i + 1, c.Frames - 1); float k = f - i;
-            Apply(sword, c, "Sword", i, j, k);
-            Apply(axeHead, c, "Axe_Head", i, j, k);
+            if (lookParts == null)
+            {
+                lookParts = new Dictionary<string, Transform>();
+                var look = transform.Find("Hingeblade look");
+                if (look != null) foreach (Transform t in look) lookParts[t.name] = t;
+            }
+            foreach (var part in c.Pos.Keys)
+            {
+                Transform t;
+                if (lookParts.TryGetValue(part, out t)) Apply(t, c, part, i, j, k);
+            }
         }
 
         static void Apply(Transform t, HingebladeArt.Clip c, string part, int i, int j, float k)
