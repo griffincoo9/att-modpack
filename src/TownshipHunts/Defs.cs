@@ -24,6 +24,7 @@ namespace TownshipHunts
         public float HealthTimes;
         public int Coins;           // gold coins each hunter gets when it falls
         public bool IsEmberwyrm;
+        public int Beast = -1;      // one of Township Hunts' own beasts (BeastKind)
         public List<Drop> Carves = new List<Drop>();
     }
 
@@ -35,24 +36,24 @@ namespace TownshipHunts
         {
             Add(new HuntDef
             {
-                Key = "stonebark", Name = "Stonebark Elder",
-                Blurb = "An old greater gotera, grown huge and slow to anger. Its seed bursts hit hard.",
-                Creature = "Greater_Gotera", CreatureHash = 0, Scale = 1.6f, HealthTimes = 4f, Coins = 4,
-                Carves = { new Drop("Redwood_Gotera_Core", 41402, 3), new Drop("Gotera_Seedling_Orb", 59342, 4), new Drop("Small_Bone_Spike", 61488, 2), new Drop("Crystal_Shard_Blue", 7092, 1) }
+                Key = "bramblehorn", Name = "Bramblehorn",
+                Blurb = "A great beast of bark and moss with branching horns. When it lowers its head, get out of the way. It stands winded after a charge: strike then.",
+                Beast = (int)BeastKind.Bramblehorn, Scale = 1.2f, HealthTimes = 1f, Coins = 5,
+                Carves = { new Drop("Babu_Leg_Bone", 32526, 3), new Drop("Small_Bone_Spike", 61488, 3), new Drop("Gotera_Seedling_Orb", 59342, 2), new Drop("Gold_Ingot", 30092, 1) }
             });
             Add(new HuntDef
             {
-                Key = "ironback", Name = "Ironback Turabada",
-                Blurb = "A great turabada with an iron-heavy shell. Break its core.",
-                Creature = "Turabada_Large_Variant", CreatureHash = 0, Scale = 1.8f, HealthTimes = 5f, Coins = 5,
-                Carves = { new Drop("Turabada_Shard_Core", 7900, 2), new Drop("Iron_Ingot", 23012, 4), new Drop("Turabada_Arm", 15584, 2), new Drop("Silver_Ingot", 23528, 1) }
+                Key = "shalecrawler", Name = "Shalecrawler",
+                Blurb = "A slate-shelled crawler grown over with blue crystal. Its shell turns blades; arrows and patience win. Stay clear when it rears up.",
+                Beast = (int)BeastKind.Shalecrawler, Scale = 1.2f, HealthTimes = 1f, Coins = 5,
+                Carves = { new Drop("Crystal_Shard_Blue", 7092, 4), new Drop("Iron_Ingot", 23012, 3), new Drop("Silver_Ingot", 23528, 2), new Drop("Crystal_Gem_Blue", 8002, 1) }
             });
             Add(new HuntDef
             {
-                Key = "hollowmaw", Name = "Hollowmaw Wyrm",
-                Blurb = "A wyrm big enough to swallow a cart. It burrows, so listen for the ground.",
-                Creature = "Wyrm", CreatureHash = 21642, Scale = 1.7f, HealthTimes = 5f, Coins = 6,
-                Carves = { new Drop("Crystal_Shard_Blue", 7092, 4), new Drop("Small_Bone_Spike", 61488, 3), new Drop("Crystal_Gem_Blue", 8002, 1), new Drop("Gold_Ingot", 30092, 1) }
+                Key = "gloomstalker", Name = "Gloomstalker",
+                Blurb = "A lean shadow-hound with phantom-blue stripes. It circles and leaps. Keep it in front of you.",
+                Beast = (int)BeastKind.Gloomstalker, Scale = 1f, HealthTimes = 1f, Coins = 4,
+                Carves = { new Drop("Small_Bone_Spike", 61488, 3), new Drop("Silver_Ingot", 23528, 2), new Drop("Crystal_Shard_Blue", 7092, 2), new Drop("Phantom_Head", 43960, 1) }
             });
             Add(new HuntDef
             {

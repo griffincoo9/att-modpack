@@ -26,6 +26,8 @@ namespace TownshipHunts
         static TextMeshPro headerText, footerText;
         static GameObject ember; static TextMeshPro emberLabel; static Vector3 emberGoal; static bool emberOn;
         static readonly Dictionary<int, CarcassView> carcasses = new Dictionary<int, CarcassView>();
+        static readonly Dictionary<int, BeastView> beasts = new Dictionary<int, BeastView>();
+        static float lastBeastHit;
         static TMP_FontAsset font; static bool fontLooked;
         static Material paper, wood, glow, ink;
 
@@ -106,6 +108,22 @@ namespace TownshipHunts
                 case Wire.KCarcassGone:
                     { int id; if (int.TryParse(m.Body, out id)) RemoveCarcass(id); }
                     break;
+                case Wire.KBeast:
+                    if (p.Length >= 9 && Wire.Floats(p, 2, 7, out f))
+                    {
+                        int id, kind; int.TryParse(p[0], out id); int.TryParse(p[1], out kind);
+                        BeastView bv;
+                        var at = new Vector3(f[0], f[1], f[2]);
+                        if (!beasts.TryGetValue(id, out bv)) { bv = new BeastView(id, (BeastKind)Mathf.Clamp(kind, 0, 2), at, f[3]); beasts[id] = bv; }
+                        bv.Set(at, f[3], (BeastPhase)(int)f[4], f[5], f[6]);
+                    }
+                    break;
+                case Wire.KBeastAct:
+                    if (p.Length >= 2) { int id; BeastView bv; if (int.TryParse(p[0], out id) && beasts.TryGetValue(id, out bv)) bv.Act(p[1]); }
+                    break;
+                case Wire.KBeastGone:
+                    { int id; BeastView bv; if (int.TryParse(m.Body, out id) && beasts.TryGetValue(id, out bv)) { bv.Destroy(); beasts.Remove(id); } }
+                    break;
                 case Wire.KSay:
                     if (!GameMessage.Say(m.Body, 4f)) Main.Log.Msg(m.Body);
                     break;
@@ -130,6 +148,8 @@ namespace TownshipHunts
             emberOn = false;
             foreach (var c in carcasses.Values) if (c.Go != null) UnityEngine.Object.Destroy(c.Go);
             carcasses.Clear();
+            foreach (var b in beasts.Values) b.Destroy();
+            beasts.Clear();
         }
 
         // ---------- look ----------
@@ -289,8 +309,17 @@ namespace TownshipHunts
             emberLabel = Text(ember.transform, new Vector3(0f, 0.6f, 0f), 3f, new Color(1f, 0.82f, 0.55f), TextAlignmentOptions.Center, 6f, 0.6f);
         }
 
+        public static void ReportBeastHit(int id, Vector3 at, float speed, bool arrow)
+        {
+            float now = Time.realtimeSinceStartup;
+            if (now - lastBeastHit < 0.2f) return;
+            lastBeastHit = now;
+            Send(Wire.KBeastHit, id + "," + Wire.V(at) + "," + Wire.F(speed) + "," + (arrow ? "1" : "0"));
+        }
+
         static void Animate(float now)
         {
+            foreach (var b in beasts.Values) b.Animate(Time.deltaTime);
             if (Font() != null && boardRoot != null && headerText != null && headerText.font != font) BuildBoardFonts();
             if (boardRoot != null && Mathf.Repeat(now, 5f) < Time.unscaledDeltaTime) RefreshBoard(); // minutes left
             var cam = Camera.main;

@@ -26,6 +26,7 @@ namespace TownshipHunts
             public Vector3 LastPos;
             public bool Spawned;
             public float WaitUntil;     // Emberwyrm: wait for it to appear
+            public BeastServer.Beast Beast;
         }
 
         sealed class Carcass
@@ -38,10 +39,11 @@ namespace TownshipHunts
         }
 
         static ISocket attached;
-        static float nextAttach, nextState, nextTarget;
+        static float nextAttach, nextState, nextTarget, nextBeastSend;
         static readonly Queue<Msg> queue = new Queue<Msg>();
         static readonly HashSet<Connection> modded = new HashSet<Connection>();
         static readonly Dictionary<Connection, float> rate = new Dictionary<Connection, float>();
+        static readonly Dictionary<Connection, float> hitRate = new Dictionary<Connection, float>();
         static readonly Queue<Action> posted = new Queue<Action>();
         static readonly Random rng = new Random();
 
@@ -67,6 +69,10 @@ namespace TownshipHunts
             }
             RunPosted();
             KeepBoard(now);
+            BeastServer.Broadcast = Broadcast;
+            BeastServer.Died = BeastDied;
+            BeastServer.Tick(now, Time.deltaTime);
+            if (now >= nextBeastSend) { nextBeastSend = now + 0.1f; foreach (var b in BeastServer.All) if (b.Phase != BeastPhase.Dead) Broadcast(Wire.KBeast, BeastServer.StateOf(b)); }
             if (active != null) Think(now);
             for (int i = carcasses.Count - 1; i >= 0; i--)
                 if (now > carcasses[i].Expires) { Broadcast(Wire.KCarcassGone, carcasses[i].Id.ToString()); carcasses.RemoveAt(i); }
@@ -103,8 +109,10 @@ namespace TownshipHunts
                 SendBoard(m.C);
                 Wire.Send(m.C, Wire.KState, State(now));
                 foreach (var k in carcasses) Wire.Send(m.C, Wire.KCarcass, CarcassBody(k, UserOf(m.C)));
+                foreach (var b in BeastServer.All) Wire.Send(m.C, Wire.KBeast, BeastServer.StateOf(b));
                 return;
             }
+            if (m.Kind == Wire.KBeastHit) { BeastHit(m, now); return; }
             float last;
             if (rate.TryGetValue(m.C, out last) && now - last < 0.5f) return;
             rate[m.C] = now;
@@ -229,8 +237,6 @@ namespace TownshipHunts
                 active = a;
                 return true;
             }
-            var prefab = FindPrefab(d.Creature, d.CreatureHash);
-            if (prefab == null) { why = "The " + d.Name + " couldn't be found in this game version."; return false; }
             var origin = pl.PlayerController.Head.position;
             var pos = origin;
             for (int tries = 0; tries < 12; tries++)
@@ -242,6 +248,15 @@ namespace TownshipHunts
                 if (!float.IsNaN(g) && Mathf.Abs(g - origin.y) < 40f) { pos.y = g + 0.5f; break; }
                 pos.y = origin.y;
             }
+            if (d.Beast >= 0)
+            {
+                a.Beast = BeastServer.Spawn((BeastKind)d.Beast, pos, d.HealthTimes);
+                a.LastPos = a.Beast.Pos; a.Spawned = true;
+                active = a;
+                return true;
+            }
+            var prefab = FindPrefab(d.Creature, d.CreatureHash);
+            if (prefab == null) { why = "The " + d.Name + " couldn't be found in this game version."; return false; }
             var e = SpawnAt(prefab, pos, Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, 0f), d.Scale, SaveMode.Ignore);
             if (e == null) { why = "The " + d.Name + " couldn't be spawned."; return false; }
             a.Entity = e; a.LastPos = pos; a.Spawned = true;
@@ -267,6 +282,11 @@ namespace TownshipHunts
                 else if (now > a.WaitUntil && a.WaitUntil > 0f) { End(false, "The Emberwyrm never showed up."); return; }
                 // its death comes through the Die hook
             }
+            else if (a.Beast != null)
+            {
+                a.LastPos = a.Beast.Pos;
+                // its death comes through BeastDied
+            }
             else
             {
                 bool gone = a.Entity == null || a.Entity.gameObject == null;
@@ -291,6 +311,7 @@ namespace TownshipHunts
                 try { a.Entity.Spawner.Destroy(a.Entity); } catch { }
             }
             if (!won && a.Def.IsEmberwyrm) Ember.SendHome();
+            if (!won && a.Beast != null && a.Beast.Phase != BeastPhase.Dead) BeastServer.Remove(a.Beast);
             lastResult = text;
             Broadcast(Wire.KTarget, "none");
             Say(text);
@@ -323,6 +344,41 @@ namespace TownshipHunts
             if (wasActive) End(true, text);
             else Say(text);
         }
+
+        static void BeastDied(BeastServer.Beast b)
+        {
+            HuntDef def = null;
+            if (active != null && active.Beast == b) def = active.Def;
+            else def = Defs.All.Find(x => x.Beast == (int)b.Kind);
+            if (def != null) Slain(def, b.Pos, Now());
+        }
+
+        static void BeastHit(Msg m, float now)
+        {
+            float last;
+            if (hitRate.TryGetValue(m.C, out last) && now - last < 0.2f) return;
+            hitRate[m.C] = now;
+            var p = m.Body.Split(',');
+            int id; float[] f;
+            if (p.Length < 6 || !int.TryParse(p[0], out id) || !Wire.Floats(p, 1, 4, out f)) return;
+            var b = BeastServer.All.Find(x => x.Id == id);
+            if (b == null) return;
+            PlayerController by = null;
+            try { by = m.C.Player != null ? m.C.Player.PlayerController : null; } catch { }
+            BeastServer.TakeHit(b, new Vector3(f[0], f[1], f[2]), f[3], p[5] == "1", by, now);
+        }
+
+        public static void CommandBeast(BeastKind kind, Player pl)
+        {
+            Post(() =>
+            {
+                var head = pl.PlayerController.Head;
+                var fwd = head.forward; fwd.y = 0f; fwd.Normalize();
+                BeastServer.Spawn(kind, head.position + fwd * 15f, 1f);
+            });
+        }
+
+        public static void CommandClearBeasts() { Post(() => { foreach (var b in BeastServer.All.ToArray()) BeastServer.Remove(b); }); }
 
         static string CarcassBody(Carcass k, string user)
         {

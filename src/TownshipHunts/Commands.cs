@@ -17,7 +17,7 @@ namespace TownshipHunts
             {
                 CommandService.CommandCollection.Collect(typeof(Commands).Assembly);
                 registered = true;
-                Main.Log.Msg("Township Hunts commands: hunts setboard <player> | removeboard | list | start <number> <player> | cancel | rest | status");
+                Main.Log.Msg("Township Hunts commands: hunts setboard <player> | removeboard | list | start <number> <player> | cancel | rest | beast <kind> <player> | clearbeasts | status");
             }
             catch (Exception ex) { Main.Log.Warning("Township Hunts: couldn't add console commands: " + ex.Message); }
         }
@@ -63,6 +63,22 @@ namespace TownshipHunts
         [Command("rest", "Lets every hunt be taken again straight away.")]
         [ServerOnly]
         public static string Rest() { ServerHalf.CommandRest(); return "All hunts are ready."; }
+
+        [Command("beast", "Lets a beast loose 15 m in front of a player (bramblehorn, shalecrawler, gloomstalker), outside any hunt.")]
+        [ServerOnly]
+        public static string Beast(string kind, string player)
+        {
+            BeastKind k;
+            try { k = (BeastKind)Enum.Parse(typeof(BeastKind), kind, true); } catch { return "No beast \"" + kind + "\". Try bramblehorn, shalecrawler or gloomstalker."; }
+            string error; var p = ServerHalf.FindPlayer(player, out error);
+            if (p == null) return error;
+            ServerHalf.CommandBeast(k, p);
+            return "A " + k + " is loose near " + ServerHalf.PlayerName(p) + ".";
+        }
+
+        [Command("clearbeasts", "Removes every Township Hunts beast.")]
+        [ServerOnly]
+        public static string ClearBeasts() { ServerHalf.CommandClearBeasts(); return "All beasts removed."; }
 
         [Command("status", "Shows the board and the running hunt.")]
         public static string Status() { return ServerHalf.Status(); }
