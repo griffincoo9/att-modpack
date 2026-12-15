@@ -26,13 +26,14 @@ namespace TownshipHunts
         public static readonly Dictionary<string, Mesh> Parts = new Dictionary<string, Mesh>();
         public static Material Mat;
 
-        public static readonly Vector3 Hinge = new Vector3(0f, -0.0612f, 1.0336f);   // where the blade folds
-        public static readonly Vector3 AxePivot = new Vector3(0f, 0.017f, 0.9724f);  // the axe head turns here
         public static readonly Vector3 ForeGrip = new Vector3(0f, 0f, 0.23f);
         public static readonly Vector3 TipAxe = new Vector3(0f, 0f, 1.12f);
-        public static readonly Vector3 TipBlade = new Vector3(0f, -0.06f, 1.72f);
+        public static readonly Vector3 SwordEnd = new Vector3(0f, -0.05f, 0.38f); // the end that becomes the tip when the blade is out
 
         public static void Hook() { NetworkPrefabRegistry.RegisterPrefabs += Register; }
+
+        public sealed class Clip { public float Length; public int Frames; public Dictionary<string, Vector3[]> Pos = new Dictionary<string, Vector3[]>(); public Dictionary<string, Quaternion[]> Rot = new Dictionary<string, Quaternion[]>(); }
+        public static readonly Dictionary<string, Clip> Clips = new Dictionary<string, Clip>();
 
         static void Load()
         {
@@ -40,7 +41,7 @@ namespace TownshipHunts
             using (var s = typeof(HingebladeArt).Assembly.GetManifestResourceStream("TownshipHunts.hingeblade.bin"))
             using (var r = new BinaryReader(s))
             {
-                if (new string(r.ReadChars(4)) != "HBLD") throw new Exception("bad hingeblade.bin");
+                if (new string(r.ReadChars(4)) != "HBL2") throw new Exception("bad hingeblade.bin");
                 int n = r.ReadInt32();
                 for (int i = 0; i < n; i++)
                 {
@@ -60,12 +61,31 @@ namespace TownshipHunts
                     Parts[name] = m;
                 }
                 var png = r.ReadBytes(r.ReadInt32());
-                var tex = new Texture2D(2, 2, TextureFormat.RGB24, true);
+                var tex = new Texture2D(2, 2, TextureFormat.RGB24, true) { name = "Hingeblade paint", wrapMode = TextureWrapMode.Clamp, anisoLevel = 4 };
                 ImageConversion.LoadImage(tex, png);
-                tex.name = "Hingeblade paint";
                 var sh = Shader.Find("Township Tale/Cheap/SimpleStandard") ?? Shader.Find("Standard");
                 Mat = new Material(sh) { name = "Hingeblade", mainTexture = tex, color = Color.white };
-                if (Mat.HasProperty("_Glossiness")) Mat.SetFloat("_Glossiness", 0.25f);
+                if (Mat.HasProperty("_Glossiness")) Mat.SetFloat("_Glossiness", 0.35f);
+                if (Mat.HasProperty("_Metallic")) Mat.SetFloat("_Metallic", 0.3f);
+                int nc = r.ReadInt32();
+                for (int c = 0; c < nc; c++)
+                {
+                    string cn = new string(r.ReadChars(r.ReadInt32()));
+                    var clip = new Clip { Length = r.ReadSingle(), Frames = r.ReadInt32() };
+                    int np = r.ReadInt32();
+                    for (int p = 0; p < np; p++)
+                    {
+                        string pn = new string(r.ReadChars(r.ReadInt32()));
+                        var ps = new Vector3[clip.Frames]; var rs = new Quaternion[clip.Frames];
+                        for (int f = 0; f < clip.Frames; f++)
+                        {
+                            ps[f] = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                            rs[f] = new Quaternion(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                        }
+                        clip.Pos[pn] = ps; clip.Rot[pn] = rs;
+                    }
+                    Clips[cn] = clip;
+                }
             }
         }
 
@@ -78,12 +98,8 @@ namespace TownshipHunts
             look.SetParent(root.transform, false);
             foreach (var kv in Parts)
             {
-                Transform parent = look;
-                if (kv.Key == "Sword") { parent = Pivot(look, "Blade hinge", Hinge); }
-                if (kv.Key == "Axe_Head") { parent = Pivot(look, "Axe pivot", AxePivot); }
                 var go = new GameObject(kv.Key);
-                go.transform.SetParent(parent, false);
-                go.transform.localPosition = -(parent == look ? Vector3.zero : parent.localPosition);
+                go.transform.SetParent(look, false);
                 go.AddComponent<MeshFilter>().sharedMesh = kv.Value;
                 go.AddComponent<MeshRenderer>().sharedMaterial = Mat;
             }
@@ -110,11 +126,10 @@ namespace TownshipHunts
                 var go = new GameObject(SpawnName);
                 go.transform.SetParent(staging.transform, false);
                 Dress(go);
-                // physical shape: haft and axe head always, the blade only when unfolded (Hingeblade toggles it)
-                Box(go, "Haft", new Vector3(0f, -0.01f, 0.5f), new Vector3(0.05f, 0.1f, 1.02f));
-                Box(go, "Axe head", new Vector3(0f, 0.01f, 0.96f), new Vector3(0.05f, 0.33f, 0.3f));
-                var blade = Box(go, "Blade", new Vector3(0f, -0.06f, 1.38f), new Vector3(0.03f, 0.11f, 0.7f));
-                blade.SetActive(false);
+                // physical shape: the haft on the item, the axe head and blade on their own moving parts
+                Box(go, "Haft", new Vector3(0f, -0.01f, 0.45f), new Vector3(0.05f, 0.1f, 0.95f));
+                Box(go.transform.Find("Hingeblade look/Axe_Head").gameObject, "Axe head", new Vector3(0f, 0.01f, 0.955f), new Vector3(0.06f, 0.33f, 0.34f));
+                Box(go.transform.Find("Hingeblade look/Sword").gameObject, "Blade", new Vector3(0f, -0.053f, 0.72f), new Vector3(0.03f, 0.11f, 0.7f));
                 var rb = go.AddComponent<Rigidbody>();
                 rb.mass = 4.5f; rb.interpolation = RigidbodyInterpolation.Interpolate; rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
                 var item = go.AddComponent<ATT_Workshop_Utilities.Item>();
@@ -130,7 +145,7 @@ namespace TownshipHunts
                 if (Prefab == null) { Main.Log.Warning("Hingeblade wasn't registered; check the SyncLib log."); return; }
                 if (Prefab.RegisterCustomItem() == null) Main.Log.Warning("Hingeblade: SyncLib couldn't make it an inventory item.");
                 Prefab.SaveMode = 0;
-                Main.Log.Msg("Hingeblade ready (item #" + Prefab.Hash + "). Spawn one with:  spawn <player> " + SpawnName);
+                Main.Log.Msg("Hingeblade (model animation: open " + (HingebladeArt.Clips.ContainsKey("open") ? HingebladeArt.Clips["open"].Length.ToString("0.0") : "?") + " s) ready (item #" + Prefab.Hash + "). Spawn one with:  spawn <player> " + SpawnName);
             }
             catch (Exception ex) { Main.Log.Error("Hingeblade registration failed: " + ex); }
         }
@@ -161,8 +176,8 @@ namespace TownshipHunts
         public float Heat { get; private set; }
 
         Pickup pickup; Interactor holder; GeneralDelegates.BoolUpdater block;
-        Transform hinge, axePivot, vial; GameObject bladeCol; Renderer vialRend; Light vialLight;
-        float fold;             // 0 = axe, 1 = blade (animated)
+        Transform sword, axeHead, vial; Renderer vialRend; Light vialLight;
+        float clipT = 1f; string clipName = "close";  // the model's own transform animation
         float switchAt = -9f, downAt = -1f, lastHit, burstCharge;
         bool wasPulled, bursting;
         uint entityId;
@@ -173,10 +188,9 @@ namespace TownshipHunts
             if (pickup != null) return;
             HingebladeArt.Dress(gameObject);
             pickup = GetComponent<Pickup>();
-            hinge = transform.Find("Hingeblade look/Blade hinge");
-            axePivot = transform.Find("Hingeblade look/Axe pivot");
+            sword = transform.Find("Hingeblade look/Sword");
+            axeHead = transform.Find("Hingeblade look/Axe_Head");
             vial = transform.Find("Hingeblade look/Vial");
-            var b = transform.Find("Blade"); bladeCol = b != null ? b.gameObject : null;
             if (vial != null)
             {
                 vialRend = vial.GetComponent<Renderer>();
@@ -204,7 +218,7 @@ namespace TownshipHunts
 
         void Update()
         {
-            if (Main.Server) { fold = Blade ? 1f : 0f; Pose(); return; }
+            if (Main.Server) { clipName = Blade ? "open" : "close"; clipT = 1f; Pose(); return; }
             Init();
             var h = Hand();
             if (h != holder) SetHolder(h);
@@ -231,9 +245,8 @@ namespace TownshipHunts
             }
             else { wasPulled = false; burstCharge = 0f; }
 
-            fold = Mathf.MoveTowards(fold, Blade ? 1f : 0f, Time.deltaTime / 0.3f);
+            Play();
             Pose();
-            if (bladeCol != null && bladeCol.activeSelf != (fold > 0.5f)) bladeCol.SetActive(fold > 0.5f);
 
             // vial: dull when empty, glowing ember when full, flaring while a burst builds
             float k = Heat / MaxHeat;
@@ -241,11 +254,31 @@ namespace TownshipHunts
             if (vialLight != null) vialLight.intensity = k * 1.2f + burstCharge * 3f;
         }
 
+        // plays the right half of the model's animation for the form it's going to
+        void Play()
+        {
+            string want = Blade ? "open" : "close";
+            HingebladeArt.Clip c;
+            if (!HingebladeArt.Clips.TryGetValue(want, out c)) return;
+            if (want != clipName) { clipT = clipT < 1f ? 1f - clipT : 0f; clipName = want; }  // reverse partway through if switched again
+            clipT = Mathf.Min(1f, clipT + Time.deltaTime / c.Length);
+        }
+
         void Pose()
         {
-            float f = Mathf.SmoothStep(0f, 1f, fold);
-            if (hinge != null) hinge.localRotation = Quaternion.Euler(180f * f, 0f, 0f);
-            if (axePivot != null) axePivot.localRotation = Quaternion.Euler(0f, 0f, 90f * f);
+            HingebladeArt.Clip c;
+            if (!HingebladeArt.Clips.TryGetValue(clipName, out c)) return;
+            float f = clipT * (c.Frames - 1); int i = Mathf.Clamp((int)f, 0, c.Frames - 1), j = Mathf.Min(i + 1, c.Frames - 1); float k = f - i;
+            Apply(sword, c, "Sword", i, j, k);
+            Apply(axeHead, c, "Axe_Head", i, j, k);
+        }
+
+        static void Apply(Transform t, HingebladeArt.Clip c, string part, int i, int j, float k)
+        {
+            Vector3[] p; Quaternion[] q;
+            if (t == null || !c.Pos.TryGetValue(part, out p) || !c.Rot.TryGetValue(part, out q)) return;
+            t.localPosition = Vector3.Lerp(p[i], p[j], k);
+            t.localRotation = Quaternion.Slerp(q[i], q[j], k);
         }
 
         void Switch()
@@ -260,7 +293,7 @@ namespace TownshipHunts
         void Burst()
         {
             bursting = true; burstCharge = 0f;
-            var tip = transform.TransformPoint(HingebladeArt.TipBlade);
+            var tip = sword != null ? sword.TransformPoint(HingebladeArt.SwordEnd) : transform.TransformPoint(new Vector3(0f, 0f, 1.2f));
             ClientHalf.SendBurst(tip, Heat);
             BurstFx.Play(tip, Heat / MaxHeat);
             Heat = 0f;
@@ -279,7 +312,7 @@ namespace TownshipHunts
             if (!Blade) { mult = 1.1f; Heat = Mathf.Min(MaxHeat, Heat + HeatPerAxeHit); }
             else if (Heat > 0f) { mult = 1.4f; Heat = Mathf.Max(0f, Heat - HeatPerBladeHit); }
             else mult = 0.8f;
-            if (now - switchAt < 0.35f) mult *= 1.25f; // caught it with the fold
+            if (clipT < 1f && now - switchAt < 2.5f) mult *= 1.25f; // caught it while the blade or axe head was moving
             Haptic(0.35f, 0.05f);
             return mult;
         }
