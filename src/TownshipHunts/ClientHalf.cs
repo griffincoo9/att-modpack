@@ -149,6 +149,7 @@ namespace TownshipHunts
 
         static void ClearAll()
         {
+            held = null; heldBy = null;
             if (boardRoot != null) UnityEngine.Object.Destroy(boardRoot);
             boardRoot = null; notices.Clear();
             emberOn = false;
@@ -213,6 +214,7 @@ namespace TownshipHunts
 
         static void BuildBoard(Vector3 pos, float yaw)
         {
+            held = null; heldBy = null;
             Materials();
             if (boardRoot != null) UnityEngine.Object.Destroy(boardRoot);
             notices.Clear();
@@ -266,17 +268,17 @@ namespace TownshipHunts
                 {
                     int mins = Mathf.Max(0, Mathf.CeilToInt((endsAt - Time.realtimeSinceStartup) / 60f));
                     bool mine = string.Equals(taker, me, StringComparison.OrdinalIgnoreCase);
-                    foot = "<color=#7a2a14><b>Taken by " + taker + "</b>\n" + mins + " min left</color>" + (mine ? "\n<size=80%>Touch twice to give up</size>" : "\n<size=80%>Go help them!</size>");
+                    foot = "<color=#7a2a14><b>Taken by " + taker + "</b>\n" + mins + " min left</color>" + (mine ? "\n<size=80%>Grab twice to give up</size>" : "\n<size=80%>Go help them!</size>");
                 }
                 else if (st.StartsWith("rest")) foot = "<color=#5a4a3a>Recently hunted.\nBack in " + st.Substring(4).Trim() + " min</color>";
                 else if (st.StartsWith("tamed")) foot = "<color=#5a4a3a>" + Cap(st) + ".\nNot to be hunted.</color>";
                 else if (activeIndex >= 0) foot = "<color=#5a4a3a>Another hunt\nis underway.</color>";
-                else foot = "<b>Touch to take</b>";
+                else foot = "<b>Grab to take</b>";
                 n.Text.text = "<b><size=130%>" + d.Name + "</size></b>\n\n" + d.Blurb + "\n\n<size=85%>Reward: " + d.Coins + " gold each, carve " + "its remains</size>\n\n" + foot;
                 n.Paper.sharedMaterial = (activeIndex == n.Index) ? ink : paper;
                 if (activeIndex == n.Index) n.Text.color = new Color(0.97f, 0.9f, 0.75f); else n.Text.color = new Color(0.2f, 0.13f, 0.08f);
             }
-            if (footerText != null) footerText.text = activeIndex >= 0 ? "Follow the ember to your quarry" : "Take a notice to begin a hunt";
+            if (footerText != null) footerText.text = activeIndex >= 0 ? "Follow the ember to your quarry" : "Grab a notice to begin a hunt";
         }
 
         static string Cap(string s) { return string.IsNullOrEmpty(s) ? s : char.ToUpperInvariant(s[0]) + s.Substring(1); }
@@ -288,13 +290,14 @@ namespace TownshipHunts
 
         public static void Touched(int index)
         {
+            if (held != null && held.Index != index) return;
             var n = notices.Find(x => x.Index == index);
             if (n == null) return;
             float now = Time.realtimeSinceStartup;
             if (activeIndex == index && string.Equals(taker, MyName(), StringComparison.OrdinalIgnoreCase))
             {
                 if (now < n.ArmedUntil) { Send(Wire.KGiveUp, "1"); n.ArmedUntil = 0f; }
-                else { n.ArmedUntil = now + 3f; GameMessage.Say("Touch the notice again to give up the hunt.", 3f); }
+                else { n.ArmedUntil = now + 3f; GameMessage.Say("Grab the notice again to give up the hunt.", 3f); }
                 return;
             }
             if (activeIndex == index) return;
@@ -327,8 +330,68 @@ namespace TownshipHunts
         public static void SendStrike(uint entity, float speed, float mult) { Send(Wire.KStrike, entity + "," + Wire.F(speed) + "," + Wire.F(mult)); }
         public static void SendBurst(Vector3 at, float heat) { Send(Wire.KBurst, Wire.V(at) + "," + Wire.F(heat)); }
 
+        // ---------- grabbing a notice off the board ----------
+        static readonly List<Interactor> hands = new List<Interactor>();
+        static readonly Dictionary<Interactor, bool> wasGrip = new Dictionary<Interactor, bool>();
+        static float nextHandLook;
+        static Notice held; static Interactor heldBy; static Vector3 heldPos; static Quaternion heldRot;
+
+        static void Hands(float now)
+        {
+            if (boardRoot == null) return;
+            if (now >= nextHandLook || hands.Exists(h => h == null))
+            {
+                nextHandLook = now + 2f;
+                hands.Clear();
+                foreach (var it in UnityEngine.Object.FindObjectsOfType<Interactor>())
+                    if (it != null && it.IsLocal) hands.Add(it);
+            }
+            foreach (var h in hands)
+            {
+                if (h == null) continue;
+                bool grip = false;
+                try { var ri = h.Input != null ? h.Input.RawInput : null; grip = ri != null && ((ri.Grab != null && ri.Grab.State) || ri.GrabAxis > 0.6f); } catch { }
+                bool was; wasGrip.TryGetValue(h, out was); wasGrip[h] = grip;
+                var point = h.InteractionPoint != null ? h.InteractionPoint : h.transform;
+                if (grip && !was && held == null && !h.IsInteracting)
+                {
+                    Notice best = null; float bd = 0.22f;
+                    foreach (var n in notices)
+                    {
+                        if (!n.Go.activeSelf) continue;
+                        float d = Vector3.Distance(n.Go.transform.TransformPoint(Vector3.zero), point.position);
+                        var local = n.Go.transform.InverseTransformPoint(point.position);
+                        if (Mathf.Abs(local.x) < 0.22f && Mathf.Abs(local.y) < 0.42f && Mathf.Abs(local.z) < 0.2f) d = Mathf.Min(d, Mathf.Abs(local.z));
+                        if (d < bd) { bd = d; best = n; }
+                    }
+                    if (best != null) Grab(best, h, point);
+                }
+                else if (!grip && was && heldBy == h) Release();
+            }
+        }
+
+        static void Grab(Notice n, Interactor h, Transform point)
+        {
+            held = n; heldBy = h;
+            heldPos = n.Go.transform.localPosition; heldRot = n.Go.transform.localRotation;
+            n.Go.transform.SetParent(point, true);
+            try { if (h.Controller != null) h.Controller.TriggerHaptic(0.4f, 0.06f, 80f); } catch { }
+            Touched(n.Index);
+        }
+
+        static void Release()
+        {
+            var n = held; held = null; heldBy = null;
+            if (n == null || n.Go == null) return;
+            if (boardRoot == null) { UnityEngine.Object.Destroy(n.Go); return; }
+            n.Go.transform.SetParent(boardRoot.transform, false);   // goes back up on the board, now showing who took it
+            n.Go.transform.localPosition = heldPos; n.Go.transform.localRotation = heldRot;
+            RefreshBoard();
+        }
+
         static void Animate(float now)
         {
+            Hands(now);
             foreach (var b in beasts.Values) b.Animate(Time.deltaTime);
             if (Font() != null && boardRoot != null && headerText != null && headerText.font != font) BuildBoardFonts();
             if (boardRoot != null && Mathf.Repeat(now, 5f) < Time.unscaledDeltaTime) RefreshBoard(); // minutes left
