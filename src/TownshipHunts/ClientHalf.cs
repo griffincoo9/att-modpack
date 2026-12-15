@@ -64,7 +64,7 @@ namespace TownshipHunts
         public static void Tick()
         {
             float now = Time.realtimeSinceStartup;
-            if (server != null && helloTries < 6 && now >= nextHello) { nextHello = now + 5f; helloTries++; Send(Wire.KHello, "1"); }
+            if (server != null && now >= nextHello) { nextHello = now + (helloTries < 6 ? 5f : 20f); helloTries++; Send(Wire.KHello, "1"); }
             for (int i = 0; i < 32; i++)
             {
                 In m;
@@ -76,7 +76,7 @@ namespace TownshipHunts
 
         static void Handle(In m)
         {
-            helloTries = 99; // the server answered
+            if (helloTries < 6) helloTries = 6; // the server answered; keep checking in now and then
             var p = m.Body.Split(',');
             float[] f;
             switch (m.Kind)
@@ -212,8 +212,12 @@ namespace TownshipHunts
 
         // ---------- the board ----------
 
+        static Vector3 builtAt; static float builtYaw;
+
         static void BuildBoard(Vector3 pos, float yaw)
         {
+            if (boardRoot != null && (builtAt - pos).sqrMagnitude < 0.0001f && Mathf.Abs(builtYaw - yaw) < 0.01f) { RefreshBoard(); return; }
+            builtAt = pos; builtYaw = yaw;
             held = null; heldBy = null;
             Materials();
             if (boardRoot != null) UnityEngine.Object.Destroy(boardRoot);

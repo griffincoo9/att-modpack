@@ -51,7 +51,7 @@ namespace TownshipHunts
         static readonly float[] restUntil = new float[8];
         static readonly List<Carcass> carcasses = new List<Carcass>();
         static int nextCarcassId = 1;
-        static NetworkEntity board;
+        static NetworkEntity board; static bool boardUp;
         static float nextBoardTry;
         static string lastResult = "";
 
@@ -143,7 +143,13 @@ namespace TownshipHunts
         static void Broadcast(uint kind, string body)
         {
             List<Connection> dead = null;
-            foreach (var c in modded) if (!Wire.Send(c, kind, body)) (dead = dead ?? new List<Connection>()).Add(c);
+            foreach (var c in modded)
+            {
+                bool gone = false;
+                try { gone = c == null || c.IsDisposed; } catch { gone = true; }
+                if (gone) (dead = dead ?? new List<Connection>()).Add(c);
+                else Wire.Send(c, kind, body);
+            }
             if (dead != null) foreach (var c in dead) { modded.Remove(c); rate.Remove(c); }
         }
 
@@ -167,7 +173,7 @@ namespace TownshipHunts
         static void KeepBoard(float now)
         {
             if (!Config.HasBoard.Value || now < nextBoardTry) return;
-            if (board != null) return;
+            if (boardUp) return;
             nextBoardTry = now + 5f;
             if (Player.AllPlayers == null) return;
             var prefab = FindPrefab("Quest_Board", 57298);
@@ -175,13 +181,14 @@ namespace TownshipHunts
             var pos = new Vector3(Config.BoardX.Value, Config.BoardY.Value, Config.BoardZ.Value);
             var rot = Quaternion.Euler(0f, Config.BoardYaw.Value + Config.BoardYawOffset.Value, 0f);
             board = SpawnAt(prefab, pos, rot, 1f, SaveMode.Ignore);
-            if (board != null) Main.Log.Msg("Hunt board stands at " + Wire.V(pos));
+            if (!ReferenceEquals(board, null)) { boardUp = true; Main.Log.Msg("Hunt board stands at " + Wire.V(pos)); }
+            else nextBoardTry = now + 30f;
         }
 
         static void RemoveBoard()
         {
             if (board != null) { try { board.Spawner.Destroy(board); } catch { } }
-            board = null;
+            board = null; boardUp = false;
         }
 
         static void SetBoard(Player pl)
@@ -225,7 +232,7 @@ namespace TownshipHunts
             if (pl == null) return "Couldn't find you in the world.";
             if (!Start(d, pl, now, out string why)) return why;
             Say(user + " took the hunt: " + d.Name + ". " + Mathf.RoundToInt(Config.TimeLimitMinutes.Value) + " minutes to slay it. Follow the ember.");
-            return "Hunt taken. Follow the ember to the " + d.Name + ".";
+            return "Hunt taken. The " + d.Name + " is " + Where(pl.PlayerController.Head.position, active.LastPos) + ". Follow the ember.";
         }
 
         static bool Start(HuntDef d, Player pl, float now, out string why)
@@ -302,6 +309,15 @@ namespace TownshipHunts
                 nextTarget = now + 0.5f;
                 Broadcast(Wire.KTarget, a.Def.Index + "," + Wire.V(a.LastPos + Vector3.up * (2.5f * a.Def.Scale)));
             }
+        }
+
+        static string Where(Vector3 from, Vector3 to)
+        {
+            var d = to - from; d.y = 0f;
+            if (d.magnitude < 5f) return "right here";
+            string[] names = { "north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west" };
+            float ang = Mathf.Atan2(d.x, d.z) * Mathf.Rad2Deg; if (ang < 0f) ang += 360f;
+            return "about " + Mathf.RoundToInt(d.magnitude / 5f) * 5 + " m " + names[Mathf.RoundToInt(ang / 45f) % 8];
         }
 
         static void End(bool won, string text)

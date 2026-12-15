@@ -181,6 +181,7 @@ namespace TownshipHunts
         float switchAt = -9f, downAt = -1f, lastHit, burstCharge;
         bool wasPulled, bursting;
         uint entityId;
+        HingeVoice voice; bool moving; Vector3 lastSwordPos, lastTip;
         static readonly Dictionary<uint, Hingeblade> byEntity = new Dictionary<uint, Hingeblade>();
 
         void Init()
@@ -199,6 +200,7 @@ namespace TownshipHunts
                 vialLight = vial.gameObject.AddComponent<Light>();
                 vialLight.type = LightType.Point; vialLight.color = new Color(1f, 0.5f, 0.15f); vialLight.range = 1.5f; vialLight.intensity = 0f; vialLight.shadows = LightShadows.None;
             }
+            if (!Main.Server) voice = new HingeVoice(gameObject);
         }
 
         void Start()
@@ -213,7 +215,7 @@ namespace TownshipHunts
         // another player switched theirs
         public static void SetRemoteForm(uint id, bool blade)
         {
-            if (byEntity.TryGetValue(id, out var h) && h != null && h.holder == null) { if (h.Blade != blade) h.switchAt = Time.time; h.Blade = blade; }
+            if (byEntity.TryGetValue(id, out var h) && h != null && h.holder == null) { if (h.Blade != blade) { h.switchAt = Time.time; if (h.voice != null) h.voice.Play(HingeSynth.Unlatch, 0.7f, 1f); } h.Blade = blade; }
         }
 
         void Update()
@@ -247,11 +249,28 @@ namespace TownshipHunts
 
             Play();
             Pose();
+            Sounds();
 
             // vial: dull when empty, glowing ember when full, flaring while a burst builds
             float k = Heat / MaxHeat;
             if (vialRend != null) vialRend.material.color = Color.Lerp(new Color(0.45f, 0.25f, 0.12f), new Color(1f, 0.62f, 0.2f), k) * (1f + burstCharge * 0.6f + (k >= 1f ? Mathf.Sin(now * 8f) * 0.1f : 0f));
             if (vialLight != null) vialLight.intensity = k * 1.2f + burstCharge * 3f;
+        }
+
+        void Sounds()
+        {
+            if (voice == null) return;
+            float dt = Mathf.Max(Time.deltaTime, 0.001f);
+            if (sword != null)
+            {
+                var sp = sword.localPosition; float partSpeed = (sp - lastSwordPos).magnitude / dt; lastSwordPos = sp;
+                if (clipT < 1f) { moving = true; voice.Mechanism(Mathf.Max(partSpeed, 0.3f)); }
+                else if (moving) { moving = false; voice.Play(Blade ? HingeSynth.ClunkBlade : HingeSynth.ClunkAxe, 0.9f, 1f); }
+            }
+            var tip = sword != null && Blade ? sword.TransformPoint(HingebladeArt.SwordEnd) : transform.TransformPoint(new Vector3(0f, 0f, 1.0f));
+            float tipSpeed = (tip - lastTip).magnitude / dt; lastTip = tip;
+            if (holder != null && tipSpeed < 40f) voice.Swing(tipSpeed, Blade);
+            voice.Loops(holder != null ? burstCharge : 0f, Heat / MaxHeat);
         }
 
         // plays the right half of the model's animation for the form it's going to
@@ -285,7 +304,7 @@ namespace TownshipHunts
         {
             Blade = !Blade;
             switchAt = Time.time;
-            Clank(Blade ? 1.2f : 0.9f);
+            if (voice != null) voice.Play(HingeSynth.Unlatch, 0.8f, Blade ? 1.1f : 0.9f);
             Haptic(0.5f, 0.08f);
             if (entityId != 0) ClientHalf.SendForm(entityId, Blade);
         }
@@ -308,10 +327,16 @@ namespace TownshipHunts
             float now = Time.time;
             if (now - lastHit < 0.25f) return 0f;
             lastHit = now;
-            float mult;
+            float mult; float before = Heat;
             if (!Blade) { mult = 1.1f; Heat = Mathf.Min(MaxHeat, Heat + HeatPerAxeHit); }
             else if (Heat > 0f) { mult = 1.4f; Heat = Mathf.Max(0f, Heat - HeatPerBladeHit); }
             else mult = 0.8f;
+            if (voice != null)
+            {
+                voice.Play(!Blade ? HingeSynth.AxeHit : before > 0f ? HingeSynth.BladeHit : HingeSynth.DullHit, 1f, 1f);
+                if (!Blade && Heat > before) voice.Play(Heat >= MaxHeat ? HingeSynth.Full : HingeSynth.Fill, 0.6f, 0.8f + 0.6f * Heat / MaxHeat);
+                if (Blade && before > 0f && Heat <= 0f) voice.Play(HingeSynth.EmptyClink, 0.7f, 1f);
+            }
             if (clipT < 1f && now - switchAt < 2.5f) mult *= 1.25f; // caught it while the blade or axe head was moving
             Haptic(0.35f, 0.05f);
             return mult;
