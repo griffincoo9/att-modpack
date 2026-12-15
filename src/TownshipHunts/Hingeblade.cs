@@ -28,7 +28,7 @@ namespace TownshipHunts
 
         public static readonly Vector3 ForeGrip = new Vector3(0f, 0f, 0.23f);
         public static readonly Vector3 TipAxe = new Vector3(0f, 0f, 1.12f);
-        public static readonly Vector3 SwordEnd = new Vector3(0f, -0.05f, 0.38f); // the end that becomes the tip when the blade is out
+        public static readonly Vector3 SwordEnd = new Vector3(0f, 0.05f, 0.38f); // the end that becomes the tip when the blade is out
 
         public static void Hook() { NetworkPrefabRegistry.RegisterPrefabs += Register; }
 
@@ -127,9 +127,9 @@ namespace TownshipHunts
                 go.transform.SetParent(staging.transform, false);
                 Dress(go);
                 // physical shape: the haft on the item, the axe head and blade on their own moving parts
-                Box(go, "Haft", new Vector3(0f, -0.01f, 0.45f), new Vector3(0.05f, 0.1f, 0.95f));
-                Box(go.transform.Find("Hingeblade look/Axe_Head").gameObject, "Axe head", new Vector3(0f, 0.01f, 0.955f), new Vector3(0.06f, 0.33f, 0.34f));
-                Box(go.transform.Find("Hingeblade look/Sword").gameObject, "Blade", new Vector3(0f, -0.053f, 0.72f), new Vector3(0.03f, 0.11f, 0.7f));
+                Box(go, "Haft", new Vector3(0f, 0.01f, 0.45f), new Vector3(0.05f, 0.1f, 0.95f));
+                Box(go.transform.Find("Hingeblade look/Axe_Head").gameObject, "Axe head", new Vector3(0f, -0.01f, 0.955f), new Vector3(0.06f, 0.33f, 0.34f));
+                Box(go.transform.Find("Hingeblade look/Sword").gameObject, "Blade", new Vector3(0f, 0.053f, 0.72f), new Vector3(0.03f, 0.11f, 0.7f));
                 var rb = go.AddComponent<Rigidbody>();
                 rb.mass = 4.5f; rb.interpolation = RigidbodyInterpolation.Interpolate; rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
                 var item = go.AddComponent<ATT_Workshop_Utilities.Item>();
