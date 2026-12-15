@@ -10,6 +10,7 @@ using System.IO;
 using System.Reflection;
 using Alta.Networking;
 using Alta.Utilities;
+using Alta.Inventory;
 using SyncLib.Items;
 using UnityEngine;
 
@@ -231,7 +232,7 @@ namespace TownshipHunts
             if (ne != null) { entityId = ne.Identifier; byEntity[entityId] = this; }
         }
 
-        void OnDestroy() { if (entityId != 0 && byEntity.TryGetValue(entityId, out var h) && h == this) byEntity.Remove(entityId); }
+        void OnDestroy() { if (voice != null) voice.Stop(); if (entityId != 0 && byEntity.TryGetValue(entityId, out var h) && h == this) byEntity.Remove(entityId); }
 
         // another player switched theirs
         public static void SetRemoteForm(uint id, bool blade)
@@ -272,11 +273,42 @@ namespace TownshipHunts
             Pose();
             Sounds();
             Edges();
+            OnBack();
 
             // vial: dull when empty, glowing ember when full, flaring while a burst builds
             float k = Heat / MaxHeat;
             if (vialRend != null) vialRend.material.color = Color.Lerp(new Color(0.45f, 0.25f, 0.12f), new Color(1f, 0.62f, 0.2f), k) * (1f + burstCharge * 0.6f + (k >= 1f ? Mathf.Sin(now * 8f) * 0.1f : 0f));
             if (vialLight != null) vialLight.intensity = k * 1.2f + burstCharge * 3f;
+        }
+
+        // On the back: handle up over the right shoulder, blade down towards the left hip, lying flat on the back.
+        Alta.Inventory.PickupDock backDock; Vector3 backPos; Quaternion backRot;
+        void OnBack()
+        {
+            Alta.Inventory.PickupDock dock = null;
+            try { dock = pickup != null ? pickup.Dock : null; } catch { }
+            bool onBack = dock != null && dock.name.IndexOf("Back", StringComparison.OrdinalIgnoreCase) >= 0 && dock.PlayerController != null;
+            if (!onBack) { backDock = null; return; }
+            var parent = transform.parent;
+            if (parent == null) return;
+            if (dock != backDock)
+            {
+                backDock = dock;
+                var pc = dock.PlayerController;
+                var head = pc.Head != null ? pc.Head : pc.transform;
+                var fwd = head.forward; fwd.y = 0f; if (fwd.sqrMagnitude < 0.01f) fwd = pc.transform.forward; fwd.Normalize();
+                var up = Vector3.up; var right = Vector3.Cross(up, fwd);
+                var slot = dock.SnapPoint != null ? dock.SnapPoint.position : dock.transform.position;
+                // the grip end sits up behind the right shoulder; the length runs down across the back to the left hip
+                var grip = slot + up * 0.42f + right * 0.24f - fwd * 0.08f;
+                var along = (-up * 0.8f - right * 0.6f - fwd * 0.05f).normalized;
+                var edgeUp = Vector3.Cross(along, fwd).normalized;   // flat of the head against the back
+                var worldRot = Quaternion.LookRotation(along, edgeUp);
+                backPos = parent.InverseTransformPoint(grip);
+                backRot = Quaternion.Inverse(parent.rotation) * worldRot;
+            }
+            transform.localPosition = backPos;
+            transform.localRotation = backRot;
         }
 
         Behaviour[] edgeImpactors;
@@ -470,8 +502,9 @@ namespace TownshipHunts
     public sealed class BurstFx : MonoBehaviour
     {
         readonly List<Transform> sparks = new List<Transform>(); readonly List<Vector3> vel = new List<Vector3>();
-        float born; Light flash;
+        float born; Light flash; HingeVoice voice;
         static Material glow;
+        void OnDestroy() { if (voice != null) voice.Stop(); }
 
         public static void Play(Vector3 at, float power)
         {
@@ -499,15 +532,8 @@ namespace TownshipHunts
                 sparks.Add(s.transform);
                 vel.Add(UnityEngine.Random.onUnitSphere * (2f + (float)rnd.NextDouble() * 5f * (0.5f + power)) + Vector3.up * 1.5f);
             }
-            try
-            {
-                var a = gameObject.AddComponent<AudioSource>();
-                int rate = 22050, len = rate / 2; var d = new float[len];
-                for (int i = 0; i < len; i++) { float t = (float)i / rate; d[i] = Mathf.Exp(-t * 7f) * ((float)rnd.NextDouble() - 0.5f) * (1f - t) + Mathf.Exp(-t * 10f) * Mathf.Sin(t * 2f * Mathf.PI * 70f) * 0.6f; }
-                var clip = AudioClip.Create("Heat Burst", len, 1, rate, false); clip.SetData(d, 0);
-                a.spatialBlend = 1f; a.maxDistance = 40f; a.PlayOneShot(clip);
-            }
-            catch { }
+            voice = new HingeVoice(gameObject);
+            voice.Play(HingeSynth.Boom, 1.2f, 1.1f - power * 0.25f);
         }
 
         void Update()
@@ -520,7 +546,8 @@ namespace TownshipHunts
                 sparks[i].localScale *= 1f - dt * 1.5f;
             }
             if (flash != null) flash.intensity = Mathf.Max(0f, 6f * (1f - t / 0.5f));
-            if (t > 1.2f) Destroy(gameObject);
+            if (voice != null) voice.Loops(0f, 0f);
+            if (t > 1.6f) Destroy(gameObject);
         }
     }
 }
