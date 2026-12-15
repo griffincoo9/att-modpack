@@ -130,6 +130,13 @@ namespace TownshipHunts
                 Box(go, "Haft", new Vector3(0f, 0.014f, 0.65f), new Vector3(0.07f, 0.14f, 1.37f));
                 Box(go.transform.Find("Hingeblade look/Axe_Head").gameObject, "Axe head", new Vector3(0f, -0.014f, 1.376f), new Vector3(0.086f, 0.476f, 0.49f));
                 Box(go.transform.Find("Hingeblade look/Sword").gameObject, "Blade", new Vector3(0f, 0.076f, 1.037f), new Vector3(0.043f, 0.159f, 1.01f));
+                // the axe head chops trees through the game's own impact system, like the game's felling axes
+                var tool = go.AddComponent<ATT_Workshop_Utilities.ImpactTool>();
+                tool.damage = 1.5f; tool.dualHandedMultiplier = 1.3f; tool.singleHandedMultiplier = 0.7f;
+                tool.lengthAxis = Vector3.forward; tool.ProvidesExperience = true; tool.timeToSelfHit = 1.5f;
+                var head = go.transform.Find("Hingeblade look/Axe_Head");
+                Edge(head, "Edge up", new Vector3(0f, 0.2f, 1.14f), Vector3.up);
+                Edge(head, "Edge down", new Vector3(0f, -0.23f, 1.14f), Vector3.down);
                 var rb = go.AddComponent<Rigidbody>();
                 rb.mass = 6f; rb.interpolation = RigidbodyInterpolation.Interpolate; rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
                 var item = go.AddComponent<ATT_Workshop_Utilities.Item>();
@@ -148,6 +155,20 @@ namespace TownshipHunts
                 Main.Log.Msg("Hingeblade (model animation: open " + (HingebladeArt.Clips.ContainsKey("open") ? HingebladeArt.Clips["open"].Length.ToString("0.0") : "?") + " s) ready (item #" + Prefab.Hash + "). Spawn one with:  spawn <player> " + SpawnName);
             }
             catch (Exception ex) { Main.Log.Error("Hingeblade registration failed: " + ex); }
+        }
+
+        // one cutting edge: runs along the haft (its up), faces outwards (its forward)
+        static void Edge(Transform head, string name, Vector3 at, Vector3 facing)
+        {
+            var e = new GameObject(name);
+            e.transform.SetParent(head, false);
+            e.transform.localPosition = at;
+            e.transform.localRotation = Quaternion.LookRotation(facing, Vector3.forward);
+            var box = e.AddComponent<BoxCollider>(); box.center = new Vector3(0f, 0.22f, -0.03f); box.size = new Vector3(0.05f, 0.46f, 0.08f);
+            e.AddComponent<ATT_Workshop_Utilities.ImpactorMap>();
+            var imp = e.AddComponent<ATT_Workshop_Utilities.Impactor>();
+            imp.ImpactorValues = global::Enums.ImpactorValues.AxeHeadFelling_0_Slash1;
+            imp.ImpactorSettings = global::Enums.ImpactorSettings.AxeHead_0_FrontBlade;
         }
 
         static GameObject Box(GameObject go, string name, Vector3 c, Vector3 size)
@@ -220,7 +241,7 @@ namespace TownshipHunts
 
         void Update()
         {
-            if (Main.Server) { clipName = Blade ? "open" : "close"; clipT = 1f; Pose(); return; }
+            if (Main.Server) { clipName = Blade ? "open" : "close"; clipT = 1f; Pose(); Edges(); return; }
             Init();
             var h = Hand();
             if (h != holder) SetHolder(h);
@@ -250,11 +271,27 @@ namespace TownshipHunts
             Play();
             Pose();
             Sounds();
+            Edges();
 
             // vial: dull when empty, glowing ember when full, flaring while a burst builds
             float k = Heat / MaxHeat;
             if (vialRend != null) vialRend.material.color = Color.Lerp(new Color(0.45f, 0.25f, 0.12f), new Color(1f, 0.62f, 0.2f), k) * (1f + burstCharge * 0.6f + (k >= 1f ? Mathf.Sin(now * 8f) * 0.1f : 0f));
             if (vialLight != null) vialLight.intensity = k * 1.2f + burstCharge * 3f;
+        }
+
+        Behaviour[] edgeImpactors;
+        void Edges()
+        {
+            if (edgeImpactors == null && axeHead != null)
+            {
+                var list = new List<Behaviour>();
+                foreach (var b in axeHead.GetComponentsInChildren<Behaviour>(true))
+                    if (b != null && b.GetType().FullName == "Alta.Impact.Impactor") list.Add(b);
+                edgeImpactors = list.ToArray();
+            }
+            if (edgeImpactors == null) return;
+            bool on = !Blade && clipT >= 1f;   // only once the axe head is locked at the top
+            foreach (var b in edgeImpactors) if (b != null && b.enabled != on) b.enabled = on;
         }
 
         void Sounds()
@@ -353,8 +390,9 @@ namespace TownshipHunts
             if (target == null) return;
             var ne = target.GetComponentInParent<NetworkEntity>();
             if (ne == null) return;
+            bool wasBlade = Blade;
             float mult = Strike();
-            if (mult > 0f) ClientHalf.SendStrike(ne.Identifier, c.relativeVelocity.magnitude, mult);
+            if (mult > 0f && wasBlade) ClientHalf.SendStrike(ne.Identifier, c.relativeVelocity.magnitude, mult);
         }
 
         // Emberwyrm's hitboxes are triggers; they report the damage, this adds the Heat
