@@ -52,6 +52,11 @@
       "url": "mods/Emberwyrm.dll"
     },
     {
+      "filename": "TownshipHunts.dll",
+      "sha256": "D6671ED503122C2215E65358C9A0BD0D7F68538935A3182F681C4B2EC3818C0C",
+      "url": "mods/TownshipHunts.dll"
+    },
+    {
       "filename": "TownshipArmory.dll",
       "sha256": "9AC501FC111D737F7E85DFE354D91117CDBF89CD46B703BF689B53B822705089",
       "url": "mods/TownshipArmory.dll"

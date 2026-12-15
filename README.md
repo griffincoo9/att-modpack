@@ -14,9 +14,10 @@ Twelve MelonLoader mods for **A Township Tale** (PC VR), packed for Griffin's se
 | **Holiday Hats** | Gives creatures the game's own Christmas hat. | **PageDown** on/off |
 | **Hearthscreen** 0.4.0 | An in-game TV that shows a web page. Everyone on the server sees the same page. | |
 | **Emberwyrm** 0.4.8 | A hostile fire dragon that guards its lair and attacks players it can see. | |
+| **Township Hunts** 1.0.0 | A hunt board in town. Take a notice, follow the ember to a great monster (Stonebark Elder, Ironback Turabada, Hollowmaw Wyrm, or the Emberwyrm), slay it with others, then strike its remains with a blade to carve game materials. Everyone nearby gets gold. Place the board with `hunts setboard <player>`. | |
 | **Township Armory** 0.2.1 | Guns you craft at the workbench, in stages. | |
 
-Textures, Glow, Tuner, Lag Fix, Jump and Holiday Hats only change your own game. View Distance works in your own game, and also on the server for seeing players further away. Cave Ore Veins must be on the server and every player's game. Hearthscreen, Emberwyrm and Township Armory are multiplayer mods: the server needs them too, and every player needs the same version.
+Textures, Glow, Tuner, Lag Fix, Jump and Holiday Hats only change your own game. View Distance works in your own game, and also on the server for seeing players further away. Cave Ore Veins must be on the server and every player's game. Hearthscreen, Emberwyrm, Township Hunts and Township Armory are multiplayer mods: the server needs them too, and every player needs the same version.
 
 ## Get it (players)
 
@@ -41,7 +42,7 @@ Township Textures starts with no packs. Put packs in `A Township Tale\UserData\T
 
 ## Build
 
-Township Textures, Glow, Tuner, Lag Fix, Jump, View Distance, Cave Ore Veins and Holiday Hats are one C# file each in `src` (Textures and Lag Fix also use `src/Shared/GameMessage.cs`; the tablet mods also reference `TabletUILib.dll`). Build it against the game's `A Township Tale_Data\Managed` DLLs and `MelonLoader\net35\MelonLoader.dll` (net35, Unity 2020.3).
+Township Textures, Glow, Tuner, Lag Fix, Jump, View Distance, Cave Ore Veins and Holiday Hats are one C# file each in `src` (Township Hunts is a small project in `src/TownshipHunts`) (Textures and Lag Fix also use `src/Shared/GameMessage.cs`; the tablet mods also reference `TabletUILib.dll`). Build it against the game's `A Township Tale_Data\Managed` DLLs and `MelonLoader\net35\MelonLoader.dll` (net35, Unity 2020.3).
 
 ## Server pack links
 
@@ -60,6 +61,7 @@ https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/CaveOreVeins
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/HolidayHats.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/Hearthscreen.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/Emberwyrm.dll
+https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipHunts.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipArmory.dll
 ```
 

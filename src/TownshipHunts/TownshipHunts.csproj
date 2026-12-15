@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>TownshipHunts</AssemblyName>
+    <RootNamespace>TownshipHunts</RootNamespace>
+    <LangVersion>9.0</LangVersion>
+    <NoStdLib>true</NoStdLib>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <NoWarn>CS0436;CS1701;CS1702</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/GameMessage.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="/home/claude/ref/mscorlib.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/System.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/System.Core.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/netstandard.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/Root.Township.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/Township.Core.Runtime.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/Alta.NetworkTransport.Runtime.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/Alta.Serialization.Runtime.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/Alta.Attributes.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/UnityEngine.CoreModule.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/UnityEngine.PhysicsModule.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/UnityEngine.SharedInternalsModule.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/UnityEngine.UI.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/UnityEngine.UIModule.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/UnityEngine.TextCoreModule.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/Unity.TextMeshPro.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/MelonLoader.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/0Harmony.dll"><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>
