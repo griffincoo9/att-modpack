@@ -21,7 +21,7 @@ using MelonLoader;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
-[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.12.0", "Griffin")]
+[assembly: MelonInfo(typeof(TownshipTextures.Main), "Township Textures", "1.13.0", "Griffin")]
 [assembly: MelonGame("Alta", "A Township Tale")]
 
 namespace TownshipTextures
@@ -141,6 +141,7 @@ namespace TownshipTextures
             barSpecs.Clear();
             objRules.Clear();
             modelRules.Clear();
+            kits.Clear();
             mcItems.Clear();
             ReadCustomMetals();
             var packs = new List<string>();
@@ -1252,7 +1253,7 @@ namespace TownshipTextures
         //   object: the whole object whose name contains this is hidden and the new model drawn in its place
         //   then the .obj file, an optional picture, an optional size (1 = same size as the original, the
         //   default) and an optional turn in degrees "x,y,z". Only the look changes: collisions and grabbing stay.
-        class ModelRule { public bool whole, skin; public string target, file, picture, normal; public float size = 1f; public Vector3 turn; }
+        class ModelRule { public bool whole, skin, kit; public string target, file, picture, normal; public float size = 1f; public Vector3 turn; }
         readonly List<ModelRule> modelRules = new List<ModelRule>();
         readonly Dictionary<string, ObjModel> objFiles = new Dictionary<string, ObjModel>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, Mesh> fittedMeshes = new Dictionary<string, Mesh>();
@@ -1274,6 +1275,17 @@ namespace TownshipTextures
                     var rule = new ModelRule();
                     if (head.StartsWith("object:", StringComparison.OrdinalIgnoreCase)) { rule.whole = true; head = head.Substring(7); }
                     else if (head.StartsWith("skin:", StringComparison.OrdinalIgnoreCase)) { rule.skin = true; head = head.Substring(5); }
+                    else if (head.StartsWith("kit:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string kf = Path.Combine(Path.GetDirectoryName(txt), parts[1].Trim());
+                        if (!File.Exists(kf)) { LoggerInstance.Warning("Township Textures: models.txt kit not found: " + kf); continue; }
+                        var kit = ReadKit(head.Substring(4).Trim(), kf);
+                        if (kit == null) continue;
+                        kits.Add(kit);
+                        modelRules.Add(new ModelRule { kit = true, target = kit.target, file = kf });
+                        LoggerInstance.Msg("Township Textures: pack '" + Path.GetFileName(pack) + "' dresses every '" + kit.target + "' in " + Path.GetFileName(kf) + " (" + kit.parts.Count + " parts)");
+                        continue;
+                    }
                     else if (head.StartsWith("mesh:", StringComparison.OrdinalIgnoreCase)) head = head.Substring(5);
                     else if (head.StartsWith("model:", StringComparison.OrdinalIgnoreCase)) head = head.Substring(6);
                     rule.target = head.Trim();
@@ -1511,9 +1523,10 @@ namespace TownshipTextures
             if (modelRules.Count == 0) return;
             // keep hidden originals hidden (the game can switch them back on)
             foreach (var h in modelHidden) if (h != null && h.enabled) h.enabled = false;
+            if (kits.Count > 0) { try { ApplyKits(); } catch (Exception e) { LoggerInstance.Warning("Township Textures: kits - " + e.GetBaseException().Message); } }
             ApplySkinRules();
             bool meshRules = false;
-            foreach (var rule in modelRules) if (!rule.whole && !rule.skin) { meshRules = true; break; }
+            foreach (var rule in modelRules) if (!rule.whole && !rule.skin && !rule.kit) { meshRules = true; break; }
             if (meshRules) foreach (var mf in UnityEngine.Object.FindObjectsOfType<MeshFilter>())
             {
                 if (mf == null || mf.sharedMesh == null || modelTouched.Contains(mf.GetInstanceID())) continue;
@@ -1521,7 +1534,7 @@ namespace TownshipTextures
                 string meshName = mf.sharedMesh.name.Replace(" Instance", "").Trim();
                 foreach (var rule in modelRules)
                 {
-                    if (rule.whole || rule.skin || !meshName.StartsWith(rule.target, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (rule.whole || rule.skin || rule.kit || !meshName.StartsWith(rule.target, StringComparison.OrdinalIgnoreCase)) continue;
                     var mesh = Fitted(rule, mf.sharedMesh.bounds, rule.file + "|" + rule.target + "|" + mf.sharedMesh.GetInstanceID());
                     if (mesh == null) break;
                     modelTouched.Add(mf.GetInstanceID());
@@ -1602,6 +1615,205 @@ namespace TownshipTextures
                     LoggerInstance.Msg("Township Textures: drew " + Path.GetFileName(rule.file) + " in place of " + owner.name);
                 }
             }
+        }
+
+
+        // ---------------- kits (models.txt "kit:") ----------------
+        // A kit dresses a whole game object in another model made of many parts, each riding on one of the
+        // object's own parts, so moving pieces (doors, levers, bellows) keep moving:
+        //   models.txt   kit: Smelter | classic_smelter/smelter.kit
+        //   the .kit file, one line each:
+        //     part: <path of the object's part, "." for the object itself> | model.obj | picture.png | x,y,z | qx,qy,qz,qw | sx,sy,sz
+        //     keep: <path>   that part's own meshes stay (e.g. the game's numbers or pictures)
+        //     move: <path> | x,y,z | qx,qy,qz,qw | sx,sy,sz   put one of the object's parts somewhere else
+        // Everything else the object draws itself is hidden (not dock bubbles, counters or things docked in it).
+        // Only the look changes: collisions, docks and grabbing stay the game's.
+        public class KitPart { public string path, file, picture; public Vector3 pos, scale; public Quaternion rot; }
+        class Kit { public string target, folder; public readonly List<KitPart> parts = new List<KitPart>(); public readonly List<KitPart> moves = new List<KitPart>(); public readonly List<string> keeps = new List<string>(); }
+        readonly List<Kit> kits = new List<Kit>();
+
+        public class KitDressing : MonoBehaviour
+        {
+            public readonly List<Renderer> hidden = new List<Renderer>();
+            public readonly List<GameObject> parts = new List<GameObject>();
+            public readonly List<KeyValuePair<Transform, KitPart>> moves = new List<KeyValuePair<Transform, KitPart>>();
+            public readonly List<KeyValuePair<Transform, Matrix4x4>> movedFrom = new List<KeyValuePair<Transform, Matrix4x4>>();
+            void LateUpdate()
+            {
+                for (int i = hidden.Count - 1; i >= 0; i--) { var r = hidden[i]; if (r == null) hidden.RemoveAt(i); else if (r.enabled) r.enabled = false; }
+                foreach (var m in moves) if (m.Key != null) { m.Key.localPosition = m.Value.pos; m.Key.localRotation = m.Value.rot; m.Key.localScale = m.Value.scale; }
+            }
+            public void Undress()
+            {
+                foreach (var r in hidden) if (r != null) { try { r.enabled = true; } catch { } }
+                hidden.Clear();
+                foreach (var g in parts) if (g != null) UnityEngine.Object.Destroy(g);
+                parts.Clear();
+                foreach (var kv in movedFrom) if (kv.Key != null) { kv.Key.localPosition = kv.Value.GetColumn(0); kv.Key.localRotation = Quaternion.Euler(kv.Value.GetColumn(1)); kv.Key.localScale = kv.Value.GetColumn(2); }
+                movedFrom.Clear(); moves.Clear();
+                UnityEngine.Object.Destroy(this);
+            }
+        }
+
+        readonly Dictionary<Transform, KitDressing> dressed = new Dictionary<Transform, KitDressing>();
+        readonly Dictionary<string, Mesh> kitMeshes = new Dictionary<string, Mesh>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, Material> kitMats = new Dictionary<string, Material>(StringComparer.OrdinalIgnoreCase);
+
+        static Vector3 V3(string s, Vector3 d)
+        {
+            var a = s.Split(','); var ci = System.Globalization.CultureInfo.InvariantCulture; var fs = System.Globalization.NumberStyles.Float;
+            float x, y, z;
+            return a.Length == 3 && float.TryParse(a[0], fs, ci, out x) && float.TryParse(a[1], fs, ci, out y) && float.TryParse(a[2], fs, ci, out z) ? new Vector3(x, y, z) : d;
+        }
+
+        static Quaternion Q4(string s)
+        {
+            var a = s.Split(','); var ci = System.Globalization.CultureInfo.InvariantCulture; var fs = System.Globalization.NumberStyles.Float;
+            float x, y, z, w;
+            if (a.Length == 4 && float.TryParse(a[0], fs, ci, out x) && float.TryParse(a[1], fs, ci, out y) && float.TryParse(a[2], fs, ci, out z) && float.TryParse(a[3], fs, ci, out w))
+                return new Quaternion(x, y, z, w).normalized;
+            if (a.Length == 3) return Quaternion.Euler(V3(s, Vector3.zero));
+            return Quaternion.identity;
+        }
+
+        Kit ReadKit(string target, string file)
+        {
+            var kit = new Kit { target = target, folder = Path.GetDirectoryName(file) };
+            foreach (var raw in File.ReadAllLines(file))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith("#")) continue;
+                int colon = line.IndexOf(':');
+                if (colon < 0) continue;
+                string kind = line.Substring(0, colon).Trim().ToLowerInvariant();
+                var f = line.Substring(colon + 1).Split('|');
+                for (int i = 0; i < f.Length; i++) f[i] = f[i].Trim();
+                if (kind == "keep") { kit.keeps.Add(f[0]); continue; }
+                if (kind == "move" && f.Length >= 4) { kit.moves.Add(new KitPart { path = f[0], pos = V3(f[1], Vector3.zero), rot = Q4(f[2]), scale = V3(f[3], Vector3.one) }); continue; }
+                if (kind != "part" || f.Length < 3) continue;
+                var p = new KitPart { path = f[0], file = Path.Combine(kit.folder, f[1]), picture = f[2].Length > 0 ? Path.Combine(kit.folder, f[2]) : null,
+                    pos = f.Length > 3 ? V3(f[3], Vector3.zero) : Vector3.zero, rot = f.Length > 4 ? Q4(f[4]) : Quaternion.identity, scale = f.Length > 5 ? V3(f[5], Vector3.one) : Vector3.one };
+                if (!File.Exists(p.file)) { LoggerInstance.Warning("Township Textures: kit model not found: " + p.file); continue; }
+                if (p.picture != null && !File.Exists(p.picture)) { LoggerInstance.Warning("Township Textures: kit picture not found: " + p.picture); p.picture = null; }
+                kit.parts.Add(p);
+            }
+            return kit.parts.Count > 0 || kit.moves.Count > 0 ? kit : null;
+        }
+
+        Mesh KitMesh(string file)
+        {
+            Mesh mesh;
+            if (kitMeshes.TryGetValue(file, out mesh) && mesh != null) return mesh;
+            var obj = LoadObj(file);
+            mesh = new Mesh { name = Path.GetFileNameWithoutExtension(file) + " (pack model)" };
+            if (obj.positions.Count > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            mesh.vertices = obj.positions.ToArray();
+            if (obj.uvs.Count == obj.positions.Count) mesh.uv = obj.uvs.ToArray();
+            WholePicture(mesh);
+            mesh.triangles = obj.indices.ToArray();
+            if (obj.normals.Count == obj.positions.Count) mesh.normals = obj.normals.ToArray(); else mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            try { mesh.RecalculateTangents(); } catch { }
+            kitMeshes[file] = mesh;
+            return mesh;
+        }
+
+        Material KitMaterial(string picture)
+        {
+            string key = picture ?? "";
+            Material m;
+            if (kitMats.TryGetValue(key, out m) && m != null) return m;
+            Shader sh = Shader.Find("Township Tale/Cheap/SimpleStandard") ?? Shader.Find("Standard");
+            m = new Material(sh) { name = "Pack kit " + Path.GetFileNameWithoutExtension(key) };
+            if (picture != null)
+            {
+                var tex = RuleTexture(picture);
+                if (m.HasProperty("_MainTex")) m.SetTexture("_MainTex", tex);
+                foreach (var tp in TexProps(m)) if (tp == "_Sampler" || tp == "_Albedo" || tp == "_BaseMap" || tp == "_MainTexture") m.SetTexture(tp, tex);
+            }
+            if (m.HasProperty("_Color")) m.SetColor("_Color", Color.white);
+            if (m.HasProperty("_Glossiness")) m.SetFloat("_Glossiness", 0.3f);
+            kitMats[key] = m;
+            return m;
+        }
+
+        static string Bare(string n) { int c = n.IndexOf("(Clone)", StringComparison.Ordinal); return (c >= 0 ? n.Substring(0, c) : n).Trim(); }
+
+        void ApplyKits()
+        {
+            var gone = new List<Transform>();
+            foreach (var kv in dressed) if (kv.Key == null || kv.Value == null) gone.Add(kv.Key);
+            foreach (var g in gone) dressed.Remove(g);
+            foreach (var np in UnityEngine.Object.FindObjectsOfType<Alta.Networking.NetworkPrefab>())
+            {
+                if (np == null) continue;
+                string name = Bare(np.name);
+                Kit kit = null;
+                foreach (var k in kits) if (string.Equals(k.target, name, StringComparison.OrdinalIgnoreCase)) { kit = k; break; }
+                if (kit == null) continue;
+                KitDressing d;
+                if (!dressed.TryGetValue(np.transform, out d) || d == null) { d = Dress(np, kit); dressed[np.transform] = d; }
+                HideUnder(np, kit, d);
+            }
+        }
+
+        KitDressing Dress(Alta.Networking.NetworkPrefab np, Kit kit)
+        {
+            Transform owner = np.transform;
+            var d = np.gameObject.AddComponent<KitDressing>();
+            int missing = 0;
+            foreach (var p in kit.parts)
+            {
+                Transform anchor = p.path == "." || p.path.Length == 0 ? owner : owner.Find(p.path);
+                if (anchor == null) { anchor = owner; missing++; }
+                var go = new GameObject("Pack Part - " + Path.GetFileNameWithoutExtension(p.file));
+                go.transform.SetParent(anchor, false);
+                go.transform.localPosition = p.pos; go.transform.localRotation = p.rot; go.transform.localScale = p.scale;
+                go.AddComponent<MeshFilter>().sharedMesh = KitMesh(p.file);
+                go.AddComponent<MeshRenderer>().sharedMaterial = KitMaterial(p.picture);
+                d.parts.Add(go);
+            }
+            foreach (var m in kit.moves)
+            {
+                Transform t = owner.Find(m.path);
+                if (t == null) { missing++; continue; }
+                var was = new Matrix4x4(); was.SetColumn(0, t.localPosition); was.SetColumn(1, t.localEulerAngles); was.SetColumn(2, t.localScale);
+                d.movedFrom.Add(new KeyValuePair<Transform, Matrix4x4>(t, was));
+                d.moves.Add(new KeyValuePair<Transform, KitPart>(t, m));
+            }
+            LoggerInstance.Msg("Township Textures: dressed " + np.name + " at " + owner.position.ToString("F0") + " in " + kit.parts.Count + " kit parts" + (missing > 0 ? " (" + missing + " parts of it not found)" : ""));
+            return d;
+        }
+
+        void HideUnder(Alta.Networking.NetworkPrefab np, Kit kit, KitDressing d)
+        {
+            Transform owner = np.transform;
+            var keep = new List<Transform>();
+            foreach (var k in kit.keeps) { var t = owner.Find(k); if (t != null) keep.Add(t); }
+            foreach (var r in owner.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == null || !r.enabled || d.hidden.Contains(r)) continue;
+                if (!(r is MeshRenderer) && !(r is SkinnedMeshRenderer)) continue;
+                if (r.name.StartsWith("Pack Part - ")) continue;
+                if (r.GetComponentInParent<Alta.Networking.NetworkPrefab>() != np) continue;           // something docked in it
+                if (r.GetComponentInParent<Alta.Inventory.DockVisual>() != null || r.name == "Bubble") continue;
+                if (r.GetComponentInParent<TextRenderer>() != null) continue;                         // the game's numbers
+                bool kept = false;
+                foreach (var k in keep) if (r.transform == k || r.transform.IsChildOf(k)) { kept = true; break; }
+                if (kept) continue;
+                r.enabled = false;
+                d.hidden.Add(r);
+            }
+        }
+
+        void RestoreKits()
+        {
+            foreach (var d in dressed.Values) if (d != null) { try { d.Undress(); } catch { } }
+            dressed.Clear();
+            foreach (var m in kitMeshes.Values) if (m != null) UnityEngine.Object.Destroy(m);
+            kitMeshes.Clear();
+            foreach (var m in kitMats.Values) if (m != null) UnityEngine.Object.Destroy(m);
+            kitMats.Clear();
         }
 
         // ---------------- Minecraft tools: pickaxes become the pack's 3D pixel pickaxe ----------------
@@ -2163,6 +2375,7 @@ namespace TownshipTextures
             modelHidden.Clear();
             foreach (var go in modelStandIns.Values) if (go != null) UnityEngine.Object.Destroy(go);
             modelStandIns.Clear();
+            RestoreKits();
             foreach (var m in fittedMeshes.Values) if (m != null) UnityEngine.Object.Destroy(m);
             fittedMeshes.Clear();
             objFiles.Clear();
