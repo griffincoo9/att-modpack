@@ -17,11 +17,14 @@ namespace TownshipHunts
         {
             if (done || Time.realtimeSinceStartup < next) return;
             next = Time.realtimeSinceStartup + 3f;
-            var prefab = HingebladeArt.Prefab;
-            if (prefab == null) return;
-            var pickup = prefab.GetComponent<Pickup>() ?? prefab.GetComponentInChildren<Pickup>(true);
-            var item = pickup != null ? pickup.Item : null;
-            if (item == null) return;
+            var items = new List<Item>();
+            foreach (var w in WeaponArt.All)
+            {
+                if (w.Prefab == null) return;   // wait until both weapons exist
+                var pk = w.Prefab.GetComponent<Pickup>() ?? w.Prefab.GetComponentInChildren<Pickup>(true);
+                if (pk == null || pk.Item == null) return;
+                items.Add(pk.Item);
+            }
 
             var docks = Object.FindObjectsOfType<PickupDock>();
             var all = new StringBuilder(); var picked = new List<PickupTag>(); var names = new StringBuilder();
@@ -38,9 +41,9 @@ namespace TownshipHunts
             }
             if (docks.Length > 0 && !logged && all.Length > 0) { logged = true; Main.Log.Msg("Player docks seen: " + all); }
             if (picked.Count == 0) return;   // no player in the world yet, or no back dock found; try again
-            foreach (var t in picked) if (!item.Tags.Contains(t)) item.Tags.Add(t);
+            foreach (var item in items) foreach (var t in picked) if (!item.Tags.Contains(t)) item.Tags.Add(t);
             done = true; Found = Tags(picked);
-            Main.Log.Msg("Hingeblade can go on your back now (docks: " + names + " tags: " + Found + ")");
+            Main.Log.Msg("Hingeblade and Twinedge can go on your back now (docks: " + names + " tags: " + Found + ")");
         }
 
         static string Path(Transform t, int depth)

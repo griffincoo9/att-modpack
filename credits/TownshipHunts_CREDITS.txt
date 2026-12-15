@@ -8,3 +8,10 @@ Changes: converted for Unity, scaled and re-oriented as a held weapon, texture r
 blade and axe head split onto hinges and animated in code.
 
 Keep this file with the mod if you share it.
+
+The Twinedge's 3D model is "Double-Edged Switchaxe" by Zer0Shade
+https://sketchfab.com/3d-models/double-edged-switchaxe-0fa96362b2ed4485a8d7a60c9f094c30
+Author: https://sketchfab.com/Zer0Shade
+Licensed under CC-BY-NC-4.0 (http://creativecommons.org/licenses/by-nc/4.0/) - free use only, no selling.
+Changes: converted for Unity, scaled and re-oriented as a held weapon, texture reduced to 1024 px,
+the blade split off and given a fold animation (the model came without one).

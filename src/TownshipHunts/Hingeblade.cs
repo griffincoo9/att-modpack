@@ -16,33 +16,52 @@ using UnityEngine;
 
 namespace TownshipHunts
 {
-    public static class HingebladeArt
+    // One switching weapon: its model, animation, shape and grips. Both the Hingeblade and the Twinedge use this.
+    public sealed class WeaponArt
     {
-        public const string SpawnName = "Hingeblade";
-        public static NetworkPrefab Prefab;
-        static GameObject staging;
-        static bool done;
+        public string SpawnName, Resource, Credit;
+        public NetworkPrefab Prefab;
+        public Vector3 ForeGrip, SwordEnd, AxeTipLocal;
+        public float Mass = 6f;
+        public Vector3 HaftC, HaftS, HeadC, HeadS, BladeC, BladeS;
+        public Vector3[] EdgeAt = new Vector3[0]; public Vector3[] EdgeFacing = new Vector3[0]; public float EdgeLength = 0.46f;
+        public System.Type Component;
+        GameObject staging; bool done;
 
-        // part meshes from the packed model, in the item's own space (metres, +Z out of the fist)
-        public static readonly Dictionary<string, Mesh> Parts = new Dictionary<string, Mesh>();
-        public static Material Mat;
+        public readonly Dictionary<string, Mesh> Parts = new Dictionary<string, Mesh>();
+        public Material Mat;
+        public readonly Dictionary<string, HingebladeArt.Clip> Clips = new Dictionary<string, HingebladeArt.Clip>();
 
-        public static readonly Vector3 ForeGrip = new Vector3(0f, 0f, 0.33f);
-        public static readonly Vector3 TipAxe = new Vector3(0f, 0f, 1.62f);
-        public static readonly Vector3 SwordEnd = new Vector3(0f, 0.072f, 0.548f); // the end that becomes the tip when the blade is out
+        public static readonly WeaponArt Hinge = new WeaponArt
+        {
+            SpawnName = "Hingeblade", Resource = "TownshipHunts.hingeblade.bin", Component = typeof(Hingeblade),
+            ForeGrip = new Vector3(0f, 0f, 0.33f), SwordEnd = new Vector3(0f, 0.072f, 0.548f), AxeTipLocal = new Vector3(0f, 0f, 1.45f),
+            HaftC = new Vector3(0f, 0.014f, 0.65f), HaftS = new Vector3(0.07f, 0.14f, 1.37f),
+            HeadC = new Vector3(0f, -0.014f, 1.376f), HeadS = new Vector3(0.086f, 0.476f, 0.49f),
+            BladeC = new Vector3(0f, 0.076f, 1.037f), BladeS = new Vector3(0.043f, 0.159f, 1.01f),
+            EdgeAt = new[] { new Vector3(0f, 0.2f, 1.14f), new Vector3(0f, -0.23f, 1.14f) }, EdgeFacing = new[] { Vector3.up, Vector3.down },
+        };
 
-        public static void Hook() { NetworkPrefabRegistry.RegisterPrefabs += Register; }
+        // "Double-Edged Switchaxe" by Zer0Shade (CC BY-NC 4.0). The model had no animation, so its fold is made in sculpt/bake2.py.
+        public static readonly WeaponArt Twin = new WeaponArt
+        {
+            SpawnName = "Twinedge", Resource = "TownshipHunts.twinedge.bin", Component = typeof(Twinedge), Mass = 6.5f,
+            ForeGrip = new Vector3(0f, 0f, 0.27f), SwordEnd = new Vector3(0f, -0.03f, 2.2f), AxeTipLocal = new Vector3(0f, 0f, 1.35f),
+            HaftC = new Vector3(0f, -0.14f, 0.55f), HaftS = new Vector3(0.12f, 0.3f, 1.26f),
+            HeadC = new Vector3(0f, 0.155f, 0.934f), HeadS = new Vector3(0.05f, 0.4f, 0.83f),
+            BladeC = new Vector3(0f, -0.03f, 1.706f), BladeS = new Vector3(0.1f, 0.4f, 1.12f),
+            EdgeAt = new[] { new Vector3(0f, 0.33f, 0.55f) }, EdgeFacing = new[] { Vector3.up }, EdgeLength = 0.75f,
+        };
 
-        public sealed class Clip { public float Length; public int Frames; public Dictionary<string, Vector3[]> Pos = new Dictionary<string, Vector3[]>(); public Dictionary<string, Quaternion[]> Rot = new Dictionary<string, Quaternion[]>(); }
-        public static readonly Dictionary<string, Clip> Clips = new Dictionary<string, Clip>();
+        public static readonly WeaponArt[] All = { Hinge, Twin };
 
-        static void Load()
+        public void Load()
         {
             if (Parts.Count > 0) return;
-            using (var s = typeof(HingebladeArt).Assembly.GetManifestResourceStream("TownshipHunts.hingeblade.bin"))
+            using (var s = typeof(WeaponArt).Assembly.GetManifestResourceStream(Resource))
             using (var r = new BinaryReader(s))
             {
-                if (new string(r.ReadChars(4)) != "HBL2") throw new Exception("bad hingeblade.bin");
+                if (new string(r.ReadChars(4)) != "HBL2") throw new Exception("bad " + Resource);
                 int n = r.ReadInt32();
                 for (int i = 0; i < n; i++)
                 {
@@ -57,24 +76,26 @@ namespace TownshipHunts
                     }
                     var idx = new int[ni];
                     for (int k = 0; k < ni; k++) idx[k] = r.ReadInt32();
-                    var m = new Mesh { name = "Hingeblade " + name, vertices = pos, normals = nrm, uv = uv, triangles = idx };
+                    var m = new Mesh { name = SpawnName + " " + name };
+                    if (nv > 65000) m.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+                    m.vertices = pos; m.normals = nrm; m.uv = uv; m.triangles = idx;
                     m.RecalculateBounds();
                     Parts[name] = m;
                 }
                 var png = r.ReadBytes(r.ReadInt32());
-                var tex = new Texture2D(2, 2, TextureFormat.RGB24, true) { name = "Hingeblade paint", wrapMode = TextureWrapMode.Clamp, anisoLevel = 4 };
+                var tex = new Texture2D(2, 2, TextureFormat.RGB24, true) { name = SpawnName + " paint", wrapMode = TextureWrapMode.Clamp, anisoLevel = 4 };
                 ImageConversion.LoadImage(tex, png);
                 var sh = Shader.Find("Township Tale/Cheap/SimpleStandard") ?? Shader.Find("Standard");
-                Mat = new Material(sh) { name = "Hingeblade", mainTexture = tex, color = Color.white };
+                Mat = new Material(sh) { name = SpawnName, mainTexture = tex, color = Color.white };
                 if (Mat.HasProperty("_Glossiness")) Mat.SetFloat("_Glossiness", 0.35f);
                 if (Mat.HasProperty("_Metallic")) Mat.SetFloat("_Metallic", 0.3f);
                 int nc = r.ReadInt32();
                 for (int c = 0; c < nc; c++)
                 {
                     string cn = new string(r.ReadChars(r.ReadInt32()));
-                    var clip = new Clip { Length = r.ReadSingle(), Frames = r.ReadInt32() };
+                    var clip = new HingebladeArt.Clip { Length = r.ReadSingle(), Frames = r.ReadInt32() };
                     int np = r.ReadInt32();
-                    for (int p = 0; p < np; p++)
+                    for (int q = 0; q < np; q++)
                     {
                         string pn = new string(r.ReadChars(r.ReadInt32()));
                         var ps = new Vector3[clip.Frames]; var rs = new Quaternion[clip.Frames];
@@ -90,8 +111,7 @@ namespace TownshipHunts
             }
         }
 
-        // Builds the look on any Hingeblade object (template or spawned copy); safe to call again.
-        public static void Dress(GameObject root)
+        public void Dress(GameObject root)
         {
             Load();
             if (root.transform.Find("Hingeblade look") != null) return;
@@ -106,66 +126,56 @@ namespace TownshipHunts
             }
         }
 
-        static Transform Pivot(Transform look, string name, Vector3 at)
-        {
-            var p = look.Find(name);
-            if (p != null) return p;
-            p = new GameObject(name).transform;
-            p.SetParent(look, false); p.localPosition = at;
-            return p;
-        }
-
-        static void Register()
+        public void Register()
         {
             if (done) return;
             done = true;
             try
             {
-                staging = new GameObject("Township Hunts templates");
+                staging = new GameObject("Township Hunts templates " + SpawnName);
                 staging.SetActive(false);
                 UnityEngine.Object.DontDestroyOnLoad(staging);
                 var go = new GameObject(SpawnName);
                 go.transform.SetParent(staging.transform, false);
                 Dress(go);
                 // physical shape: the haft on the item, the axe head and blade on their own moving parts
-                Box(go, "Haft", new Vector3(0f, 0.014f, 0.65f), new Vector3(0.07f, 0.14f, 1.37f));
-                Box(go.transform.Find("Hingeblade look/Axe_Head").gameObject, "Axe head", new Vector3(0f, -0.014f, 1.376f), new Vector3(0.086f, 0.476f, 0.49f));
-                Box(go.transform.Find("Hingeblade look/Sword").gameObject, "Blade", new Vector3(0f, 0.076f, 1.037f), new Vector3(0.043f, 0.159f, 1.01f));
+                Box(go, "Haft", HaftC, HaftS);
+                Box(go.transform.Find("Hingeblade look/Axe_Head").gameObject, "Axe head", HeadC, HeadS);
+                Box(go.transform.Find("Hingeblade look/Sword").gameObject, "Blade", BladeC, BladeS);
                 // the axe head chops trees through the game's own impact system, like the game's felling axes
                 var tool = go.AddComponent<ATT_Workshop_Utilities.ImpactTool>();
                 tool.damage = 1.5f; tool.dualHandedMultiplier = 1.3f; tool.singleHandedMultiplier = 0.7f;
                 tool.lengthAxis = Vector3.forward; tool.ProvidesExperience = true; tool.timeToSelfHit = 1.5f;
                 var head = go.transform.Find("Hingeblade look/Axe_Head");
-                Edge(head, "Edge up", new Vector3(0f, 0.2f, 1.14f), Vector3.up);
-                Edge(head, "Edge down", new Vector3(0f, -0.23f, 1.14f), Vector3.down);
+                for (int i = 0; i < EdgeAt.Length; i++) Edge(head, "Edge " + i, EdgeAt[i], EdgeFacing[i], EdgeLength);
                 var rb = go.AddComponent<Rigidbody>();
-                rb.mass = 6f; rb.interpolation = RigidbodyInterpolation.Interpolate; rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+                rb.mass = Mass; rb.interpolation = RigidbodyInterpolation.Interpolate; rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
                 var item = go.AddComponent<ATT_Workshop_Utilities.Item>();
                 item.StoreScale = Vector3.one * 0.25f;
-                item.weight = 6f; item.size = 5; item.dockedStackSize = 1;
+                item.weight = Mass; item.size = 5; item.dockedStackSize = 1;
                 var pickup = go.AddComponent<ATT_Workshop_Utilities.Pickup>();
                 pickup.isTightGrab = true; pickup.isCumbersome = false; pickup.isSwingable = true;
                 pickup.interactionAllowance = (ATT_Workshop_Utilities.MultipleInteractionAllowance)1;
                 Grip(go, "Grip", Vector3.zero);
                 Grip(go, "Fore grip", ForeGrip);
-                go.AddComponent<Hingeblade>();
-                Prefab = Main.Instance.RegisterCustomPrefab(go, SpawnName, typeof(Hingeblade));
-                if (Prefab == null) { Main.Log.Warning("Hingeblade wasn't registered; check the SyncLib log."); return; }
-                if (Prefab.RegisterCustomItem() == null) Main.Log.Warning("Hingeblade: SyncLib couldn't make it an inventory item.");
+                go.AddComponent(Component);
+                Prefab = Main.Instance.RegisterCustomPrefab(go, SpawnName, Component);
+                if (Prefab == null) { Main.Log.Warning(SpawnName + " wasn't registered; check the SyncLib log."); return; }
+                if (Prefab.RegisterCustomItem() == null) Main.Log.Warning(SpawnName + ": SyncLib couldn't make it an inventory item.");
                 Prefab.SaveMode = 0;
-                Main.Log.Msg("Hingeblade (model animation: open " + (HingebladeArt.Clips.ContainsKey("open") ? HingebladeArt.Clips["open"].Length.ToString("0.0") : "?") + " s) ready (item #" + Prefab.Hash + "). Spawn one with:  spawn <player> " + SpawnName);
+                Main.Log.Msg(SpawnName + " ready (item #" + Prefab.Hash + "). Spawn one with:  spawn <player> " + SpawnName);
             }
-            catch (Exception ex) { Main.Log.Error("Hingeblade registration failed: " + ex); }
+            catch (Exception ex) { Main.Log.Error(SpawnName + " registration failed: " + ex); }
         }
 
         // one cutting edge: runs along the haft (its up), faces outwards (its forward)
-        static void Edge(Transform head, string name, Vector3 at, Vector3 facing)
+        static void Edge(Transform head, string name, Vector3 at, Vector3 facing, float length)
         {
             var e = new GameObject(name);
             e.transform.SetParent(head, false);
             e.transform.localPosition = at;
             e.transform.localRotation = Quaternion.LookRotation(facing, Vector3.forward);
-            var box = e.AddComponent<BoxCollider>(); box.center = new Vector3(0f, 0.22f, -0.03f); box.size = new Vector3(0.05f, 0.46f, 0.08f);
+            var box = e.AddComponent<BoxCollider>(); box.center = new Vector3(0f, length * 0.48f, -0.03f); box.size = new Vector3(0.05f, length, 0.08f);
             e.AddComponent<ATT_Workshop_Utilities.ImpactorMap>();
             var imp = e.AddComponent<ATT_Workshop_Utilities.Impactor>();
             imp.ImpactorValues = global::Enums.ImpactorValues.AxeHeadFelling_0_Slash1;
@@ -190,8 +200,22 @@ namespace TownshipHunts
         }
     }
 
+    public static class HingebladeArt
+    {
+        public sealed class Clip { public float Length; public int Frames; public Dictionary<string, Vector3[]> Pos = new Dictionary<string, Vector3[]>(); public Dictionary<string, Quaternion[]> Rot = new Dictionary<string, Quaternion[]>(); }
+        public static NetworkPrefab Prefab => WeaponArt.Hinge.Prefab;
+        public static void Hook() { NetworkPrefabRegistry.RegisterPrefabs += () => { foreach (var w in WeaponArt.All) w.Register(); }; }
+    }
+
+    // The second switching weapon, built on the Hingeblade's workings.
+    public class Twinedge : Hingeblade
+    {
+        protected override WeaponArt Art => WeaponArt.Twin;
+    }
+
     public class Hingeblade : MonoBehaviour
     {
+        protected virtual WeaponArt Art => WeaponArt.Hinge;
         public const float MaxHeat = 100f, HeatPerAxeHit = 12f, HeatPerBladeHit = 7f, BurstMin = 40f;
 
         public bool Blade { get; private set; }
@@ -209,7 +233,7 @@ namespace TownshipHunts
         void Init()
         {
             if (pickup != null) return;
-            HingebladeArt.Dress(gameObject);
+            Art.Dress(gameObject);
             pickup = GetComponent<Pickup>();
             sword = transform.Find("Hingeblade look/Sword");
             axeHead = transform.Find("Hingeblade look/Axe_Head");
@@ -336,7 +360,7 @@ namespace TownshipHunts
                 if (clipT < 1f) { moving = true; voice.Mechanism(Mathf.Max(partSpeed, 0.3f)); }
                 else if (moving) { moving = false; voice.Play(Blade ? HingeSynth.ClunkBlade : HingeSynth.ClunkAxe, 0.9f, 1f); }
             }
-            var tip = sword != null && Blade ? sword.TransformPoint(HingebladeArt.SwordEnd) : transform.TransformPoint(new Vector3(0f, 0f, 1.45f));
+            var tip = sword != null && Blade ? sword.TransformPoint(Art.SwordEnd) : transform.TransformPoint(Art.AxeTipLocal);
             float tipSpeed = (tip - lastTip).magnitude / dt; lastTip = tip;
             if (holder != null && tipSpeed < 40f) voice.Swing(tipSpeed, Blade);
             voice.Loops(holder != null ? burstCharge : 0f, Heat / MaxHeat);
@@ -347,7 +371,7 @@ namespace TownshipHunts
         {
             string want = Blade ? "open" : "close";
             HingebladeArt.Clip c;
-            if (!HingebladeArt.Clips.TryGetValue(want, out c)) return;
+            if (!Art.Clips.TryGetValue(want, out c)) return;
             if (want != clipName) { clipT = clipT < 1f ? 1f - clipT : 0f; clipName = want; }  // reverse partway through if switched again
             clipT = Mathf.Min(1f, clipT + Time.deltaTime / c.Length);
         }
@@ -355,7 +379,7 @@ namespace TownshipHunts
         void Pose()
         {
             HingebladeArt.Clip c;
-            if (!HingebladeArt.Clips.TryGetValue(clipName, out c)) return;
+            if (!Art.Clips.TryGetValue(clipName, out c)) return;
             float f = clipT * (c.Frames - 1); int i = Mathf.Clamp((int)f, 0, c.Frames - 1), j = Mathf.Min(i + 1, c.Frames - 1); float k = f - i;
             Apply(sword, c, "Sword", i, j, k);
             Apply(axeHead, c, "Axe_Head", i, j, k);
@@ -381,7 +405,7 @@ namespace TownshipHunts
         void Burst()
         {
             bursting = true; burstCharge = 0f;
-            var tip = sword != null ? sword.TransformPoint(HingebladeArt.SwordEnd) : transform.TransformPoint(new Vector3(0f, 0f, 1.75f));
+            var tip = sword != null ? sword.TransformPoint(Art.SwordEnd) : transform.TransformPoint(Art.SwordEnd);
             ClientHalf.SendBurst(tip, Heat);
             BurstFx.Play(tip, Heat / MaxHeat);
             Heat = 0f;
