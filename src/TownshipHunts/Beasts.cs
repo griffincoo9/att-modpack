@@ -267,7 +267,7 @@ namespace TownshipHunts
 
         // ---------- hits ----------
 
-        public static void TakeHit(Beast b, Vector3 at, float speed, bool arrow, PlayerController by, float now)
+        public static void TakeHit(Beast b, Vector3 at, float speed, bool arrow, PlayerController by, float now, float mult = 1f)
         {
             if (b.Phase == BeastPhase.Dead) return;
             if ((at - (b.Pos + Vector3.up)).sqrMagnitude > 7f * 7f) return;
@@ -276,12 +276,22 @@ namespace TownshipHunts
             else
             {
                 if (by == null || (by.PlayerFeetPosition - at).sqrMagnitude > 4.5f * 4.5f) return;
-                dmg = Mathf.Clamp(speed * 1.5f, 3f, 12f);
+                dmg = Mathf.Clamp(speed * 1.5f, 3f, 12f) * Mathf.Clamp(mult, 0.5f, 1.75f);
             }
             dmg *= b.S.Armour;
             if (b.Phase == BeastPhase.Winded) dmg *= 1.5f;   // punish it while it's winded
             b.Hp -= dmg;
             if (b.Target == null && by != null) { b.Target = by; b.LastSeen = now; Roar(b); }
+            if (Broadcast != null) Broadcast(Wire.KBeastAct, b.Id + ",hurt");
+            if (b.Hp <= 0f) Die(b, now);
+        }
+
+        // straight damage that ignores reach checks (a Heat Burst)
+        public static void Blast(Beast b, float dmg, PlayerController by, float now)
+        {
+            if (b.Phase == BeastPhase.Dead) return;
+            b.Hp -= dmg * b.S.Armour;
+            if (b.Target == null && by != null) { b.Target = by; b.LastSeen = now; }
             if (Broadcast != null) Broadcast(Wire.KBeastAct, b.Id + ",hurt");
             if (b.Hp <= 0f) Die(b, now);
         }

@@ -403,7 +403,10 @@ namespace TownshipHunts
             if (speed > 18f) { ClientHalf.ReportBeastHit(Id, c, speed, true); return; }
             var cam = Camera.main;
             if (cam == null || (c - cam.transform.position).sqrMagnitude > 3.5f * 3.5f || speed < 3f) return;
-            ClientHalf.ReportBeastHit(Id, c, speed, false);
+            float mult = 1f;
+            var hb = rb.GetComponent<Hingeblade>();
+            if (hb != null && hb.HeldLocally) { mult = hb.Strike(); if (mult <= 0f) return; }
+            ClientHalf.ReportBeastHit(Id, c, speed, false, mult);
         }
     }
 }

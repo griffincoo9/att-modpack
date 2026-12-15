@@ -13,6 +13,7 @@
     <NoWarn>CS0436;CS1701;CS1702</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="hingeblade.bin" LogicalName="TownshipHunts.hingeblade.bin" />
     <Compile Include="../Shared/GameMessage.cs" />
   </ItemGroup>
   <ItemGroup>
@@ -34,5 +35,10 @@
     <Reference Include="/home/claude/ref/Unity.TextMeshPro.dll"><Private>false</Private></Reference>
     <Reference Include="/home/claude/ref/MelonLoader.dll"><Private>false</Private></Reference>
     <Reference Include="/home/claude/ref/0Harmony.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/SyncLib.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/ATT Workshop Utilities.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/UnityEngine.ImageConversionModule.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/UnityEngine.AudioModule.dll"><Private>false</Private></Reference>
+    <Reference Include="/home/claude/ref/Alta.Values.dll"><Private>false</Private></Reference>
   </ItemGroup>
 </Project>

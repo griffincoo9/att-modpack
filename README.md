@@ -14,7 +14,7 @@ Twelve MelonLoader mods for **A Township Tale** (PC VR), packed for Griffin's se
 | **Holiday Hats** | Gives creatures the game's own Christmas hat. | **PageDown** on/off |
 | **Hearthscreen** 0.4.0 | An in-game TV that shows a web page. Everyone on the server sees the same page. | |
 | **Emberwyrm** 0.4.8 | A hostile fire dragon that guards its lair and attacks players it can see. | |
-| **Township Hunts** 1.1.0 | A hunt board in town. Take a notice and follow the ember to a monster: three new beasts of its own (**Bramblehorn**, a bark-and-moss charger with branching horns; **Shalecrawler**, a slate-shelled crawler covered in blue crystal; **Gloomstalker**, a leaping shadow-hound with phantom-blue stripes) or the Emberwyrm. Slay it together, then strike its remains with a blade to carve game materials. Everyone nearby gets gold. Place the board with `hunts setboard <player>`; try a beast with `hunts beast <kind> <player>`. | |
+| **Township Hunts** 1.2.0 | A hunt board in town. Take a notice and follow the ember to a monster: three new beasts of its own (**Bramblehorn**, **Shalecrawler**, **Gloomstalker**) or the Emberwyrm. Slay it together, then strike its remains with a blade to carve game materials. Also adds the **Hingeblade**, a two-handed weapon with two forms: tap the trigger to flip it between axe and blade; axe hits store Heat in its vial, blade hits spend it for harder strikes, and holding the trigger in blade form sets off a Heat Burst. `spawn <player> Hingeblade` · board: `hunts setboard <player>` | |
 | **Township Armory** 0.2.1 | Guns you craft at the workbench, in stages. | |
 
 Textures, Glow, Tuner, Lag Fix, Jump and Holiday Hats only change your own game. View Distance works in your own game, and also on the server for seeing players further away. Cave Ore Veins must be on the server and every player's game. Hearthscreen, Emberwyrm, Township Hunts and Township Armory are multiplayer mods: the server needs them too, and every player needs the same version.
@@ -68,6 +68,7 @@ https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipArmo
 ## Credits
 
 - **Emberwyrm**: the dragon model is "fire dragon" by [chengzijieczj](https://sketchfab.com/chengzijieczj) ([Sketchfab](https://sketchfab.com/3d-models/fire-dragon-cf745691e2734c94b7f416232c3d6955)), licensed [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). Simplified, repainted in ATT's style and animated in code.
+- **Township Hunts**: the Hingeblade model is "Switch Axe" by [KarlamArt3D](https://sketchfab.com/KarlamArt3D) ([Sketchfab](https://sketchfab.com/3d-models/switch-axe-0db6c00fba394005ae58fa4a33f21a10)), licensed [CC BY-NC 4.0](http://creativecommons.org/licenses/by-nc/4.0/). Converted, re-oriented and split onto hinges.
 - **Township Armory**: 39 of the guns use "Low poly Colored Liberator gun pack" by blaze71643 ([Sketchfab](https://sketchfab.com/3d-models/low-poly-colored-liberator-gun-pack-7cb8f0f9f3834d4fa071ce9b9070b055)), licensed [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). Scaled, re-oriented, split into workbench stages and renamed. Five guns are original.
 
 Full credit files are in [`credits`](credits).

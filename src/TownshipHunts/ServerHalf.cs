@@ -113,6 +113,9 @@ namespace TownshipHunts
                 return;
             }
             if (m.Kind == Wire.KBeastHit) { BeastHit(m, now); return; }
+            if (m.Kind == Wire.KForm) { var fp = m.Body.Split(','); if (fp.Length >= 2) Broadcast(Wire.KFormOut, fp[0] + "," + (fp[1] == "1" ? "1" : "0")); return; }
+            if (m.Kind == Wire.KStrike) { Strike(m, now); return; }
+            if (m.Kind == Wire.KBurst) { HeatBurst(m, now); return; }
             float last;
             if (rate.TryGetValue(m.C, out last) && now - last < 0.5f) return;
             rate[m.C] = now;
@@ -365,7 +368,80 @@ namespace TownshipHunts
             if (b == null) return;
             PlayerController by = null;
             try { by = m.C.Player != null ? m.C.Player.PlayerController : null; } catch { }
-            BeastServer.TakeHit(b, new Vector3(f[0], f[1], f[2]), f[3], p[5] == "1", by, now);
+            float mult = 1f;
+            if (p.Length >= 7) { float[] mm; if (Wire.Floats(p, 6, 1, out mm)) mult = mm[0]; }
+            BeastServer.TakeHit(b, new Vector3(f[0], f[1], f[2]), f[3], p[5] == "1", by, now, mult);
+        }
+
+        // ---------- the Hingeblade ----------
+
+        static PlayerController PcOf(Connection c) { try { return c.Player != null ? c.Player.PlayerController : null; } catch { return null; } }
+
+        static PropertyInfo linkProp; static MethodInfo getEntity;
+        static NetworkEntity EntityById(uint id)
+        {
+            try
+            {
+                var mgr = SpawnHelper.Manager;
+                if (mgr == null) return null;
+                if (linkProp == null) linkProp = typeof(Alta.Networking.SpawnManager).GetProperty("LinkProvider", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                var lp = linkProp == null ? null : linkProp.GetValue(mgr, null);
+                if (lp == null) return null;
+                if (getEntity == null)
+                    foreach (var it in lp.GetType().GetInterfaces())
+                    {
+                        var mi = it.GetMethod("GetEntity", new[] { typeof(uint) });
+                        if (mi != null) { getEntity = mi; break; }
+                    }
+                return getEntity == null ? null : getEntity.Invoke(lp, new object[] { id }) as NetworkEntity;
+            }
+            catch { return null; }
+        }
+
+        static void Strike(Msg m, float now)
+        {
+            float last;
+            if (hitRate.TryGetValue(m.C, out last) && now - last < 0.2f) return;
+            hitRate[m.C] = now;
+            var p = m.Body.Split(','); uint id; float[] f;
+            if (p.Length < 3 || !uint.TryParse(p[0], out id) || !Wire.Floats(p, 1, 2, out f)) return;
+            var pc = PcOf(m.C); var e = EntityById(id);
+            if (pc == null || e == null) return;
+            if ((e.transform.position - pc.transform.position).magnitude > 6f) return;
+            var h = e.GetComponentInChildren<HealthObject>();
+            if (h == null || h is PlayerHealth || h.Health <= 0f) return;
+            float dmg = Mathf.Clamp(f[0] * 1.5f, 3f, 12f) * Mathf.Clamp(f[1], 0.5f, 1.75f);
+            try { h.ReceiveDamage(dmg, 0f, null); } catch (Exception ex) { Main.Log.Warning("Hingeblade strike: " + ex.Message); }
+        }
+
+        static readonly Dictionary<Connection, float> burstRate = new Dictionary<Connection, float>();
+
+        static void HeatBurst(Msg m, float now)
+        {
+            float last;
+            if (burstRate.TryGetValue(m.C, out last) && now - last < 2f) return;
+            burstRate[m.C] = now;
+            var p = m.Body.Split(','); float[] f;
+            if (!Wire.Floats(p, 0, 4, out f)) return;
+            var at = new Vector3(f[0], f[1], f[2]);
+            var pc = PcOf(m.C);
+            if (pc == null || (at - pc.transform.position).magnitude > 4f) return;
+            float heat = Mathf.Clamp(f[3], 0f, Hingeblade.MaxHeat);
+            if (heat < Hingeblade.BurstMin) return;
+            float dmg = 15f + heat * 0.5f, radius = 3f;
+            Broadcast(Wire.KBurstFx, Wire.V(at) + "," + Wire.F(heat / Hingeblade.MaxHeat));
+            foreach (var b in BeastServer.All.ToArray())
+                if ((b.Pos + Vector3.up - at).magnitude <= radius + 1.5f) BeastServer.Blast(b, dmg, pc, now);
+            Ember.Blast(at, radius + 3f, dmg);
+            var done = new HashSet<HealthObject>();
+            foreach (var col in Physics.OverlapSphere(at, radius, -1, QueryTriggerInteraction.Collide))
+            {
+                if (col == null || col.GetComponentInParent<PlayerController>() != null) continue;
+                var det = col.GetComponentInParent<Alta.Impact.ImpactDetector>();
+                var h = det != null ? det.HealthTarget : col.GetComponentInParent<HealthObject>();
+                if (h == null || h is PlayerHealth || !done.Add(h) || h.Health <= 0f) continue;
+                try { h.ReceiveDamage(dmg, 0f, null); } catch { }
+            }
         }
 
         public static void CommandBeast(BeastKind kind, Player pl)
@@ -666,6 +742,27 @@ namespace TownshipHunts
             }
 
             public static void SendHome() { /* a called-off Emberwyrm hunt leaves the dragon where it is */ }
+
+            // Heat Burst damage on the dragon, through its own fields
+            public static void Blast(Vector3 at, float range, float dmg)
+            {
+                try
+                {
+                    var d = Dragon();
+                    if (d == null || !Alive()) return;
+                    Vector3 p; if (!Position(out p) || (p - at).magnitude > range) return;
+                    if (Field(d, "Tamed") is bool && (bool)Field(d, "Tamed")) return;
+                    var hp = d.GetType().GetField("Hp");
+                    float left = (float)hp.GetValue(d) - dmg;
+                    hp.SetValue(d, left);
+                    if (left <= 0f)
+                    {
+                        var die = Type.GetMethod("Die", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                        if (die != null) die.Invoke(null, new object[] { d, Time.realtimeSinceStartup });
+                    }
+                }
+                catch (Exception ex) { Main.Log.Warning("Hingeblade burst on the Emberwyrm: " + ex.Message); }
+            }
         }
     }
 }

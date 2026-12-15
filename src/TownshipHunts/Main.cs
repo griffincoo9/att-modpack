@@ -9,16 +9,18 @@ namespace TownshipHunts
 {
     public class Main : MelonMod
     {
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
         public static bool Server { get; private set; }
         public static MelonLogger.Instance Log { get; private set; }
+        public static Main Instance { get; private set; }
 
         public override void OnInitializeMelon()
         {
             foreach (var a in Environment.GetCommandLineArgs())
                 if (string.Equals(a, "/start_server", StringComparison.OrdinalIgnoreCase)) Server = true;
-            Log = LoggerInstance;
+            Log = LoggerInstance; Instance = this;
             Config.Load();
+            HingebladeArt.Hook();
             Log.Msg("Township Hunts " + Version + " (" + (Server ? "server" : "client") + " half)");
         }
 

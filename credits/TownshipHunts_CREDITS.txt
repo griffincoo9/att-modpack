@@ -1,0 +1,10 @@
+Township Hunts - hunt board, beasts and the Hingeblade for A Township Tale
+
+The Hingeblade's 3D model is "Switch Axe" by KarlamArt3D
+https://sketchfab.com/3d-models/switch-axe-0db6c00fba394005ae58fa4a33f21a10
+Author: https://sketchfab.com/KarlamArt3D
+Licensed under CC-BY-NC-4.0 (http://creativecommons.org/licenses/by-nc/4.0/) - free use only, no selling.
+Changes: converted for Unity, scaled and re-oriented as a held weapon, texture reduced to 512 px,
+blade and axe head split onto hinges and animated in code.
+
+Keep this file with the mod if you share it.

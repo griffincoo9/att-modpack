@@ -124,6 +124,12 @@ namespace TownshipHunts
                 case Wire.KBeastGone:
                     { int id; BeastView bv; if (int.TryParse(m.Body, out id) && beasts.TryGetValue(id, out bv)) { bv.Destroy(); beasts.Remove(id); } }
                     break;
+                case Wire.KFormOut:
+                    { uint id; if (p.Length >= 2 && uint.TryParse(p[0], out id)) Hingeblade.SetRemoteForm(id, p[1] == "1"); }
+                    break;
+                case Wire.KBurstFx:
+                    if (Wire.Floats(p, 0, 4, out f)) { var at = new Vector3(f[0], f[1], f[2]); var cam = Camera.main; if (cam == null || (cam.transform.position - at).sqrMagnitude > 1f) BurstFx.Play(at, f[3]); }
+                    break;
                 case Wire.KSay:
                     if (!GameMessage.Say(m.Body, 4f)) Main.Log.Msg(m.Body);
                     break;
@@ -309,13 +315,17 @@ namespace TownshipHunts
             emberLabel = Text(ember.transform, new Vector3(0f, 0.6f, 0f), 3f, new Color(1f, 0.82f, 0.55f), TextAlignmentOptions.Center, 6f, 0.6f);
         }
 
-        public static void ReportBeastHit(int id, Vector3 at, float speed, bool arrow)
+        public static void ReportBeastHit(int id, Vector3 at, float speed, bool arrow, float mult = 1f)
         {
             float now = Time.realtimeSinceStartup;
             if (now - lastBeastHit < 0.2f) return;
             lastBeastHit = now;
-            Send(Wire.KBeastHit, id + "," + Wire.V(at) + "," + Wire.F(speed) + "," + (arrow ? "1" : "0"));
+            Send(Wire.KBeastHit, id + "," + Wire.V(at) + "," + Wire.F(speed) + "," + (arrow ? "1" : "0") + "," + Wire.F(mult));
         }
+
+        public static void SendForm(uint entity, bool blade) { Send(Wire.KForm, entity + "," + (blade ? "1" : "0")); }
+        public static void SendStrike(uint entity, float speed, float mult) { Send(Wire.KStrike, entity + "," + Wire.F(speed) + "," + Wire.F(mult)); }
+        public static void SendBurst(Vector3 at, float heat) { Send(Wire.KBurst, Wire.V(at) + "," + Wire.F(heat)); }
 
         static void Animate(float now)
         {
