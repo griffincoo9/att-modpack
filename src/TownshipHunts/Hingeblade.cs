@@ -26,9 +26,9 @@ namespace TownshipHunts
         public static readonly Dictionary<string, Mesh> Parts = new Dictionary<string, Mesh>();
         public static Material Mat;
 
-        public static readonly Vector3 ForeGrip = new Vector3(0f, 0f, 0.23f);
-        public static readonly Vector3 TipAxe = new Vector3(0f, 0f, 1.12f);
-        public static readonly Vector3 SwordEnd = new Vector3(0f, 0.05f, 0.38f); // the end that becomes the tip when the blade is out
+        public static readonly Vector3 ForeGrip = new Vector3(0f, 0f, 0.33f);
+        public static readonly Vector3 TipAxe = new Vector3(0f, 0f, 1.62f);
+        public static readonly Vector3 SwordEnd = new Vector3(0f, 0.072f, 0.548f); // the end that becomes the tip when the blade is out
 
         public static void Hook() { NetworkPrefabRegistry.RegisterPrefabs += Register; }
 
@@ -127,14 +127,14 @@ namespace TownshipHunts
                 go.transform.SetParent(staging.transform, false);
                 Dress(go);
                 // physical shape: the haft on the item, the axe head and blade on their own moving parts
-                Box(go, "Haft", new Vector3(0f, 0.01f, 0.45f), new Vector3(0.05f, 0.1f, 0.95f));
-                Box(go.transform.Find("Hingeblade look/Axe_Head").gameObject, "Axe head", new Vector3(0f, -0.01f, 0.955f), new Vector3(0.06f, 0.33f, 0.34f));
-                Box(go.transform.Find("Hingeblade look/Sword").gameObject, "Blade", new Vector3(0f, 0.053f, 0.72f), new Vector3(0.03f, 0.11f, 0.7f));
+                Box(go, "Haft", new Vector3(0f, 0.014f, 0.65f), new Vector3(0.07f, 0.14f, 1.37f));
+                Box(go.transform.Find("Hingeblade look/Axe_Head").gameObject, "Axe head", new Vector3(0f, -0.014f, 1.376f), new Vector3(0.086f, 0.476f, 0.49f));
+                Box(go.transform.Find("Hingeblade look/Sword").gameObject, "Blade", new Vector3(0f, 0.076f, 1.037f), new Vector3(0.043f, 0.159f, 1.01f));
                 var rb = go.AddComponent<Rigidbody>();
-                rb.mass = 4.5f; rb.interpolation = RigidbodyInterpolation.Interpolate; rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+                rb.mass = 6f; rb.interpolation = RigidbodyInterpolation.Interpolate; rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
                 var item = go.AddComponent<ATT_Workshop_Utilities.Item>();
-                item.StoreScale = Vector3.one * 0.35f;
-                item.weight = 4.5f; item.size = 4; item.dockedStackSize = 1;
+                item.StoreScale = Vector3.one * 0.25f;
+                item.weight = 6f; item.size = 5; item.dockedStackSize = 1;
                 var pickup = go.AddComponent<ATT_Workshop_Utilities.Pickup>();
                 pickup.isTightGrab = true; pickup.isCumbersome = false; pickup.isSwingable = true;
                 pickup.interactionAllowance = (ATT_Workshop_Utilities.MultipleInteractionAllowance)1;
@@ -267,7 +267,7 @@ namespace TownshipHunts
                 if (clipT < 1f) { moving = true; voice.Mechanism(Mathf.Max(partSpeed, 0.3f)); }
                 else if (moving) { moving = false; voice.Play(Blade ? HingeSynth.ClunkBlade : HingeSynth.ClunkAxe, 0.9f, 1f); }
             }
-            var tip = sword != null && Blade ? sword.TransformPoint(HingebladeArt.SwordEnd) : transform.TransformPoint(new Vector3(0f, 0f, 1.0f));
+            var tip = sword != null && Blade ? sword.TransformPoint(HingebladeArt.SwordEnd) : transform.TransformPoint(new Vector3(0f, 0f, 1.45f));
             float tipSpeed = (tip - lastTip).magnitude / dt; lastTip = tip;
             if (holder != null && tipSpeed < 40f) voice.Swing(tipSpeed, Blade);
             voice.Loops(holder != null ? burstCharge : 0f, Heat / MaxHeat);
@@ -312,7 +312,7 @@ namespace TownshipHunts
         void Burst()
         {
             bursting = true; burstCharge = 0f;
-            var tip = sword != null ? sword.TransformPoint(HingebladeArt.SwordEnd) : transform.TransformPoint(new Vector3(0f, 0f, 1.2f));
+            var tip = sword != null ? sword.TransformPoint(HingebladeArt.SwordEnd) : transform.TransformPoint(new Vector3(0f, 0f, 1.75f));
             ClientHalf.SendBurst(tip, Heat);
             BurstFx.Play(tip, Heat / MaxHeat);
             Heat = 0f;
