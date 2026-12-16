@@ -9,7 +9,7 @@ namespace TownshipHunts
 {
     public class Main : MelonMod
     {
-        public const string Version = "1.9.2";
+        public const string Version = "1.9.3";
         public static bool Server { get; private set; }
         public static MelonLogger.Instance Log { get; private set; }
         public static Main Instance { get; private set; }
