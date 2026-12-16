@@ -9,9 +9,9 @@ blade and axe head split onto hinges and animated in code.
 
 Keep this file with the mod if you share it.
 
-The Twinedge's 3D model is "Double-Edged Switchaxe" by Zer0Shade
-https://sketchfab.com/3d-models/double-edged-switchaxe-0fa96362b2ed4485a8d7a60c9f094c30
-Author: https://sketchfab.com/Zer0Shade
-Licensed under CC-BY-NC-4.0 (http://creativecommons.org/licenses/by-nc/4.0/) - free use only, no selling.
-Changes: converted for Unity, scaled and re-oriented as a held weapon, texture reduced to 1024 px,
-the blade split off and given a fold animation (the model came without one).
+The Twinedge's 3D model is "Infected creature Switch Axe" by Xuan_0408
+https://sketchfab.com/3d-models/infected-creature-switch-axe-9ef60c298dc449179660a4a792a18f37
+Author: https://sketchfab.com/Xuan_0408
+Licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/).
+Changes: converted for Unity, scaled and re-oriented as a held weapon, its textures packed into one
+1536x1024 texture with the glow mixed in, and its own switching animation split into two halves.

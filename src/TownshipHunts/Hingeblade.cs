@@ -42,16 +42,15 @@ namespace TownshipHunts
             EdgeAt = new[] { new Vector3(0f, 0.2f, 1.14f), new Vector3(0f, -0.23f, 1.14f) }, EdgeFacing = new[] { Vector3.up, Vector3.down },
         };
 
-        // "Double-Edged Switchaxe" by Zer0Shade (CC BY-NC 4.0). The model had no animation, so its fold is made in sculpt/bake2.py.
+        // "Infected creature Switch Axe" by Xuan_0408 (CC BY 4.0), with its own switching animation (sculpt/bake3.py).
         public static readonly WeaponArt Twin = new WeaponArt
         {
-            SpawnName = "Twinedge", Resource = "TownshipHunts.twinedge.bin", Component = typeof(Twinedge), Mass = 6.5f,
-            ForeGrip = new Vector3(0f, 0f, 0.27f), SwordEnd = new Vector3(0f, -0.03f, 2.2f), AxeTipLocal = new Vector3(0f, 0f, 1.45f),
-            HaftC = new Vector3(0f, -0.07f, 0.13f), HaftS = new Vector3(0.07f, 0.14f, 0.42f),
-            FrameC = new Vector3(0f, -0.146f, 0.77f), FrameS = new Vector3(0.12f, 0.33f, 0.74f),
-            HeadC = new Vector3(0f, 0.155f, 0.934f), HeadS = new Vector3(0.05f, 0.4f, 0.83f),
-            BladeC = new Vector3(0f, -0.03f, 1.706f), BladeS = new Vector3(0.1f, 0.4f, 1.12f),
-            EdgeAt = new[] { new Vector3(0f, 0.33f, 0.55f) }, EdgeFacing = new[] { Vector3.up }, EdgeLength = 0.75f,
+            SpawnName = "Twinedge", Resource = "TownshipHunts.twinedge.bin", Component = typeof(Twinedge), Mass = 6f,
+            ForeGrip = new Vector3(0f, -0.06f, 0.3f), SwordEnd = new Vector3(0.1f, 0.4f, 1.9f), AxeTipLocal = new Vector3(0f, 0f, 1.2f),
+            HaftC = new Vector3(0f, -0.06f, 0.33f), HaftS = new Vector3(0.08f, 0.12f, 0.85f),
+            HeadC = new Vector3(0.04f, 0.056f, 0.934f), HeadS = new Vector3(0.168f, 0.473f, 0.76f),
+            BladeC = new Vector3(0.1f, 0.262f, 1.269f), BladeS = new Vector3(0.1f, 0.624f, 1.413f),
+            EdgeAt = new[] { new Vector3(0f, 0.3f, 0.85f), new Vector3(0f, -0.3f, 0.85f) }, EdgeFacing = new[] { Vector3.up, Vector3.down }, EdgeLength = 0.4f,
         };
 
         public static readonly WeaponArt[] All = { Hinge, Twin };
