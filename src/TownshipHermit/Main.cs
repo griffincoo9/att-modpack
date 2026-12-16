@@ -11,7 +11,7 @@ namespace TownshipHermit
     // catches. The server runs him; every player's game draws him.
     public class Main : MelonMod
     {
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
         public static bool Server { get; private set; }
         public static MelonLogger.Instance Log { get; private set; }
 
@@ -21,6 +21,7 @@ namespace TownshipHermit
                 if (string.Equals(a, "/start_server", StringComparison.OrdinalIgnoreCase)) Server = true;
             Log = LoggerInstance;
             Config.Load();
+            if (!Server) CustomModel.MakeFolder();
             Log.Msg("Township Hermit " + Version + " (" + (Server ? "server" : "client") + " half)");
         }
 
@@ -42,7 +43,9 @@ namespace TownshipHermit
         static MelonPreferences_Category cat;
         public static MelonPreferences_Entry<bool> Enabled, HasHome, HasChest, HasExit;
         public static MelonPreferences_Entry<float> HomeX, HomeY, HomeZ, ChestX, ChestY, ChestZ, ChestYaw, ExitX, ExitY, ExitZ;
-        public static MelonPreferences_Entry<string> Points, Chores;
+        public static MelonPreferences_Entry<string> Points, Chores, CustomModel;
+        public static MelonPreferences_Entry<float> ModelHeight, ModelYaw, ModelLift;
+        public static MelonPreferences_Entry<bool> CustomLantern;
         public static MelonPreferences_Entry<float> WalkSpeed, RunSpeed, SightRange, HouseRadius, RaidMinutes, StunSpeed;
         public static MelonPreferences_Entry<int> RaidCoins;
 
@@ -64,6 +67,11 @@ namespace TownshipHermit
             HouseRadius = cat.CreateEntry("HouseRadius", 35f, null, "Server: he never goes further than this from his house");
             RaidMinutes = cat.CreateEntry("RaidMinutes", 15f, null, "Server: minutes before the strongbox can be raided again");
             RaidCoins = cat.CreateEntry("RaidCoins", 6, null, "Server: gold coins in a raid");
+            CustomModel = cat.CreateEntry("CustomModel", "", null, "Your game: a .glb in UserData\\TownshipHermit to draw him with instead of his own look (empty = his own look)");
+            ModelHeight = cat.CreateEntry("ModelHeight", 1.9f, null, "Your game: how tall the custom model stands, in metres");
+            ModelYaw = cat.CreateEntry("ModelYaw", 0f, null, "Your game: turns the custom model (180 if it walks backwards)");
+            ModelLift = cat.CreateEntry("ModelLift", 0f, null, "Your game: raises the custom model off the ground, in metres");
+            CustomLantern = cat.CreateEntry("CustomLantern", true, null, "Your game: keep his lantern light with a custom model");
             StunSpeed = cat.CreateEntry("StunSpeed", 4.5f, null, "Server: how fast a hit or a thrown thing must be to stun him");
         }
 

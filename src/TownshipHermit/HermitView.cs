@@ -15,6 +15,7 @@ namespace TownshipHermit
         Material skin, eyeMat;
         readonly List<Renderer> rends = new List<Renderer>();
         public Voice Voice;
+        bool custom;
 
         Vector3 pos, goalPos, lastPos; float yaw, goalYaw;
         public Mode M = Mode.Walk; float modeAt; public float Speed, LookYaw; public int ChoreKind = -1; public string Target = "";
@@ -139,6 +140,17 @@ namespace TownshipHermit
             var c = hb.AddComponent<BoxCollider>(); c.isTrigger = true; c.center = new Vector3(0f, 1.15f, 0f); c.size = new Vector3(0.75f, 1.6f, 0.65f);
             var rb = hb.AddComponent<Rigidbody>(); rb.isKinematic = true; rb.useGravity = false;
             hb.AddComponent<HermitHitbox>();
+
+            // a custom look from UserData\TownshipHermit, if one is set
+            var holder = new GameObject("Custom"); holder.transform.SetParent(body, false); holder.transform.localPosition = new Vector3(0f, -1f, 0f);
+            if (CustomModel.Make(holder.transform, lit) != null)
+            {
+                custom = true;
+                foreach (var t in new[] { body, head, eyes, handL, handR, lantern })
+                    foreach (Transform ch in t) { var mr = ch.GetComponent<MeshRenderer>(); if (mr != null && ch.name != "Custom") mr.enabled = false; }
+                lamp.enabled = Config.CustomLantern.Value;
+            }
+            else Object.Destroy(holder);
 
             Voice = new Voice(head, null, 30f);
             lastHandL = handL.position;
@@ -278,6 +290,7 @@ namespace TownshipHermit
             float k = 1f - Mathf.Exp(-dt * 9f);
             handL.localPosition = Vector3.Lerp(handL.localPosition, L, k); handR.localPosition = Vector3.Lerp(handR.localPosition, R, k);
             handL.localRotation = Quaternion.Slerp(handL.localRotation, rotL, k); handR.localRotation = Quaternion.Slerp(handR.localRotation, rotR, k);
+            if (custom) { showBroom = false; showBook = false; }
             if (broom.gameObject.activeSelf != showBroom) broom.gameObject.SetActive(showBroom);
             if (book.gameObject.activeSelf != showBook) book.gameObject.SetActive(showBook);
 
