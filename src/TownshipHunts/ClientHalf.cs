@@ -332,6 +332,7 @@ namespace TownshipHunts
 
         public static void SendForm(uint entity, bool blade) { Send(Wire.KForm, entity + "," + (blade ? "1" : "0")); }
         public static void SendStrike(uint entity, float speed, float mult) { Send(Wire.KStrike, entity + "," + Wire.F(speed) + "," + Wire.F(mult)); }
+        public static void SendBowShot(uint entity, int stage, Vector3 v) { Send(Wire.KBow, entity + "," + stage + "," + Wire.V(v)); }
         public static void SendBurst(Vector3 at, float heat) { Send(Wire.KBurst, Wire.V(at) + "," + Wire.F(heat)); }
 
         // ---------- grabbing a notice off the board ----------

@@ -9,7 +9,7 @@ namespace TownshipHunts
 {
     public class Main : MelonMod
     {
-        public const string Version = "2.0.2";
+        public const string Version = "2.1.0";
         public static bool Server { get; private set; }
         public static MelonLogger.Instance Log { get; private set; }
         public static Main Instance { get; private set; }
@@ -32,7 +32,7 @@ namespace TownshipHunts
 
         public override void OnUpdate()
         {
-            try { if (Server) ServerHalf.Tick(); else ClientHalf.Tick(); BackSlot.Tick(); }
+            try { if (Server) ServerHalf.Tick(); else { ClientHalf.Tick(); try { BowSkills.ClientTick(); } catch (System.Exception bx) { Log.Warning("Bow skills: " + bx.Message); } } BackSlot.Tick(); }
             catch (Exception ex) { Log.Warning("Township Hunts: " + ex.GetType().Name + ": " + ex.Message); }
         }
     }

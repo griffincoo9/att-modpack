@@ -18,6 +18,7 @@ namespace TownshipHunts
         public const uint KHello = 1, KTake = 10, KGiveUp = 11, KCarve = 12, KBeastHit = 14, KForm = 15, KStrike = 17, KBurst = 18;
         // server -> client
         public const uint KBoard = 2, KState = 3, KTarget = 4, KCarcass = 5, KCarcassGone = 6, KSay = 7, KBeast = 8, KBeastAct = 9, KBeastGone = 13, KFormOut = 16, KBurstFx = 19;
+        public const uint KBow = 20;
 
         static ConnectionChannel channel;
 

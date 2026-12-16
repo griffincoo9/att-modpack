@@ -68,6 +68,8 @@ namespace TownshipHunts
                 try { Handle(m, now); } catch (Exception ex) { Main.Log.Warning("Township Hunts handler: " + ex.Message); }
             }
             RunPosted();
+            RunTimed();
+            try { BowSkills.ServerTick(); } catch (Exception ex) { Main.Log.Warning("Bow skills: " + ex.Message); }
             KeepBoard(now);
             BeastServer.Broadcast = Broadcast;
             BeastServer.Died = BeastDied;
@@ -116,6 +118,7 @@ namespace TownshipHunts
             if (m.Kind == Wire.KForm) { var fp = m.Body.Split(','); if (fp.Length >= 2) Broadcast(Wire.KFormOut, fp[0] + "," + (fp[1] == "1" ? "1" : "0")); return; }
             if (m.Kind == Wire.KStrike) { Strike(m, now); return; }
             if (m.Kind == Wire.KBurst) { HeatBurst(m, now); return; }
+            if (m.Kind == Wire.KBow) { BowShot(m, now); return; }
             float last;
             if (rate.TryGetValue(m.C, out last) && now - last < 0.5f) return;
             rate[m.C] = now;
@@ -620,6 +623,35 @@ namespace TownshipHunts
         // ---------- console commands (run on the main thread) ----------
 
         public static void Post(Action a) { lock (posted) posted.Enqueue(a); }
+
+        sealed class Timed { public float At; public Action Do; }
+        static readonly List<Timed> timed = new List<Timed>();
+        public static void After(float secs, Action a) { timed.Add(new Timed { At = Time.realtimeSinceStartup + secs, Do = a }); }
+        static void RunTimed()
+        {
+            float t = Time.realtimeSinceStartup;
+            for (int i = timed.Count - 1; i >= 0; i--)
+            {
+                if (t < timed[i].At) continue;
+                var a = timed[i].Do; timed.RemoveAt(i);
+                try { a(); } catch (Exception ex) { Main.Log.Warning("Township Hunts timer: " + ex.Message); }
+            }
+        }
+
+        public static NetworkEntity SpawnLoose(NetworkPrefab prefab, Vector3 pos, Quaternion rot) { return SpawnAt(prefab, pos, rot, 1f, SaveMode.Base); }
+
+        static readonly Dictionary<Connection, float> bowRate = new Dictionary<Connection, float>();
+        static void BowShot(Msg m, float now)
+        {
+            float last;
+            if (bowRate.TryGetValue(m.C, out last) && now - last < 0.6f) return;
+            bowRate[m.C] = now;
+            var p = m.Body.Split(','); uint id; int stage; float[] f;
+            if (p.Length < 5 || !uint.TryParse(p[0], out id) || !int.TryParse(p[1], out stage) || !Wire.Floats(p, 2, 3, out f)) return;
+            var pc = PcOf(m.C); var e = EntityById(id);
+            if (pc == null || e == null) return;
+            BowSkills.ServerShot(e, pc, stage, new Vector3(f[0], f[1], f[2]));
+        }
 
         static void RunPosted()
         {
