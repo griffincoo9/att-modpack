@@ -16,7 +16,9 @@ for mi,(cx,cy) in cells.items():
     ext=g.j['materials'][mi]['extensions']['KHR_materials_pbrSpecularGlossiness']; m=g.j['materials'][mi]
     d=np.asarray(img(g.j['textures'][ext['diffuseTexture']['index']]['source'],CELL)).astype(float)/255
     d*=np.array(ext.get('diffuseFactor',[1,1,1,1])[:3])
-    if 'emissiveTexture' in m: d=np.clip(d+0.2*np.asarray(img(g.j['textures'][m['emissiveTexture']['index']]['source'],CELL)).astype(float)/255,0,1)
+    if 'emissiveTexture' in m:   # glow laid over the colour at full strength (screen blend), like the model's own viewer shows it
+        e=np.asarray(img(g.j['textures'][m['emissiveTexture']['index']]['source'],CELL)).astype(float)/255
+        d=1-(1-d)*(1-e)
     atlas.paste(Image.fromarray((d*255).astype(np.uint8)),(cx*CELL,(1-cy)*CELL))   # image rows run top-down
 for mi,k in SOLID.items():
     f=g.j['materials'][mi]['extensions']['KHR_materials_pbrSpecularGlossiness'].get('diffuseFactor',[.8,.8,.8,1])
