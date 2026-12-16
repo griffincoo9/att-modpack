@@ -11,7 +11,7 @@ namespace TownshipHermit
     // catches. The server runs him; every player's game draws him.
     public class Main : MelonMod
     {
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
         public static bool Server { get; private set; }
         public static MelonLogger.Instance Log { get; private set; }
 
@@ -46,6 +46,8 @@ namespace TownshipHermit
         public static MelonPreferences_Entry<string> Points, Chores, CustomModel;
         public static MelonPreferences_Entry<float> ModelHeight, ModelYaw, ModelLift;
         public static MelonPreferences_Entry<bool> CustomLantern;
+        public static MelonPreferences_Entry<string> AnimIdle, AnimWalk, AnimRun, AnimSearch, AnimChase, AnimCatch, AnimStunned, AnimChore;
+        public static MelonPreferences_Entry<float> AnimSpeed;
         public static MelonPreferences_Entry<float> WalkSpeed, RunSpeed, SightRange, HouseRadius, RaidMinutes, StunSpeed;
         public static MelonPreferences_Entry<int> RaidCoins;
 
@@ -72,6 +74,15 @@ namespace TownshipHermit
             ModelYaw = cat.CreateEntry("ModelYaw", 0f, null, "Your game: turns the custom model (180 if it walks backwards)");
             ModelLift = cat.CreateEntry("ModelLift", 0f, null, "Your game: raises the custom model off the ground, in metres");
             CustomLantern = cat.CreateEntry("CustomLantern", true, null, "Your game: keep his lantern light with a custom model");
+            AnimIdle = cat.CreateEntry("AnimIdle", "", null, "Your game: the custom model's animation for standing about (empty = picked by name; the log lists them)");
+            AnimWalk = cat.CreateEntry("AnimWalk", "", null, "Your game: animation for walking");
+            AnimRun = cat.CreateEntry("AnimRun", "", null, "Your game: animation for running");
+            AnimSearch = cat.CreateEntry("AnimSearch", "", null, "Your game: animation for looking about when he's searching");
+            AnimChase = cat.CreateEntry("AnimChase", "", null, "Your game: animation for chasing");
+            AnimCatch = cat.CreateEntry("AnimCatch", "", null, "Your game: animation for grabbing a player (plays once)");
+            AnimStunned = cat.CreateEntry("AnimStunned", "", null, "Your game: animation for being stunned");
+            AnimChore = cat.CreateEntry("AnimChore", "", null, "Your game: animation for doing his chores");
+            AnimSpeed = cat.CreateEntry("AnimSpeed", 1f, null, "Your game: speeds the walk and run animations up (2) or down (0.5) to match his feet");
             StunSpeed = cat.CreateEntry("StunSpeed", 4.5f, null, "Server: how fast a hit or a thrown thing must be to stun him");
         }
 

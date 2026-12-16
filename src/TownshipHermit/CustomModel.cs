@@ -38,6 +38,7 @@ namespace TownshipHermit
         }
 
         static GameObject cached; static bool tried;
+        public static bool HasAnimations { get { return cached != null && Glb.Clips.Count > 0; } }
 
         // A finished copy of the model, or null to use the Hermit's own look
         public static GameObject Make(Transform parent, Shader lit)
@@ -54,7 +55,8 @@ namespace TownshipHermit
                     cached = Glb.Load(File.ReadAllBytes(path), lit);
                     cached.SetActive(false); UnityEngine.Object.DontDestroyOnLoad(cached);
                     Fit(cached);
-                    Main.Log.Msg("Township Hermit: using custom model " + name);
+                    var names = new List<string>(); foreach (var c in Glb.Clips) names.Add(c.Name);
+                    Main.Log.Msg("Township Hermit: using custom model " + name + (names.Count > 0 ? " with animations: " + string.Join(", ", names.ToArray()) : " (no animations in it)"));
                 }
                 catch (Exception ex) { Main.Log.Warning("Township Hermit: couldn't load " + name + ": " + ex.Message); cached = null; }
             }
@@ -70,11 +72,13 @@ namespace TownshipHermit
             var inner = g.transform.GetChild(0);
             inner.localRotation = Quaternion.Euler(0f, Config.ModelYaw.Value, 0f);
             bool any = false; var b = new Bounds();
-            foreach (var mf in g.GetComponentsInChildren<MeshFilter>(true))
+            var parts = new List<KeyValuePair<Transform, Mesh>>();
+            foreach (var mf in g.GetComponentsInChildren<MeshFilter>(true)) if (mf.sharedMesh != null) parts.Add(new KeyValuePair<Transform, Mesh>(mf.transform, mf.sharedMesh));
+            foreach (var sr in g.GetComponentsInChildren<SkinnedMeshRenderer>(true)) if (sr.sharedMesh != null) parts.Add(new KeyValuePair<Transform, Mesh>(sr.transform, sr.sharedMesh));
+            foreach (var kv in parts)
             {
-                if (mf.sharedMesh == null) continue;
-                var m = g.transform.worldToLocalMatrix * mf.transform.localToWorldMatrix;
-                foreach (var v in mf.sharedMesh.vertices) { var p = m.MultiplyPoint3x4(v); if (!any) { b = new Bounds(p, Vector3.zero); any = true; } else b.Encapsulate(p); }
+                var m = g.transform.worldToLocalMatrix * kv.Key.localToWorldMatrix;
+                foreach (var v in kv.Value.vertices) { var p = m.MultiplyPoint3x4(v); if (!any) { b = new Bounds(p, Vector3.zero); any = true; } else b.Encapsulate(p); }
             }
             if (!any || b.size.y < 1e-4f) return;
             float s = Mathf.Max(0.05f, Config.ModelHeight.Value) / b.size.y;
@@ -84,8 +88,10 @@ namespace TownshipHermit
     }
 
     // ---------------- a small binary glTF (.glb) reader ----------------
-    static class Glb
+    public static class Glb
     {
+        public static List<Anim.Clip> Clips = new List<Anim.Clip>();
+
         public static GameObject Load(byte[] data, Shader lit)
         {
             if (data.Length < 20 || BitConverter.ToUInt32(data, 0) != 0x46546C67) throw new Exception("not a .glb file");
@@ -106,14 +112,89 @@ namespace TownshipHermit
             List<object> roots;
             if (scenes != null && scenes.Count > si) roots = L((Dictionary<string, object>)scenes[si], "nodes");
             else { roots = new List<object>(); var nodes = L(root, "nodes"); if (nodes != null) for (int i = 0; i < nodes.Count; i++) roots.Add((double)i); }
+            g.Top = inner.transform;
             if (roots != null) foreach (var n in roots) g.Node(I(n), inner.transform, 0);
-            // glTF is right-handed: mirror X once at the top so the model isn't flipped
+            g.FinishSkins();
+            Clips = g.Animations();
             return top;
         }
 
         sealed class Gltf
         {
-            public Dictionary<string, object> J; public byte[] Bin; public Shader Lit;
+            public Dictionary<string, object> J; public byte[] Bin; public Shader Lit; public Transform Top;
+            public readonly Dictionary<int, Transform> Made = new Dictionary<int, Transform>();
+            sealed class Pending { public SkinnedMeshRenderer R; public Mesh Mesh; public int Skin; }
+            readonly List<Pending> pending = new List<Pending>();
+
+            public void FinishSkins()
+            {
+                var skins = L(J, "skins");
+                foreach (var pd in pending)
+                {
+                    if (skins == null || pd.Skin >= skins.Count) continue;
+                    var sk = (Dictionary<string, object>)skins[pd.Skin];
+                    var joints = L(sk, "joints");
+                    var bones = new Transform[joints.Count]; var binds = new Matrix4x4[joints.Count];
+                    float[] ibm = sk.ContainsKey("inverseBindMatrices") ? Vec(I(sk["inverseBindMatrices"]), 16) : null;
+                    for (int j = 0; j < joints.Count; j++)
+                    {
+                        Transform bt; Made.TryGetValue(I(joints[j]), out bt); bones[j] = bt ?? Top;
+                        var m = Matrix4x4.identity;
+                        if (ibm != null) for (int c = 0; c < 4; c++) for (int r = 0; r < 4; r++) m[r, c] = ibm[j * 16 + c * 4 + r];
+                        binds[j] = Mirror(m);
+                    }
+                    pd.Mesh.bindposes = binds;
+                    pd.R.sharedMesh = pd.Mesh; pd.R.bones = bones; pd.R.rootBone = bones.Length > 0 ? bones[0] : Top;
+                }
+            }
+
+            // glTF is right-handed, Unity left-handed: mirror X (S M S)
+            static Matrix4x4 Mirror(Matrix4x4 m)
+            {
+                m[0, 1] = -m[0, 1]; m[0, 2] = -m[0, 2]; m[0, 3] = -m[0, 3];
+                m[1, 0] = -m[1, 0]; m[2, 0] = -m[2, 0]; m[3, 0] = -m[3, 0];
+                return m;
+            }
+
+            public List<Anim.Clip> Animations()
+            {
+                var res = new List<Anim.Clip>();
+                var anims = L(J, "animations"); if (anims == null) return res;
+                for (int ai = 0; ai < anims.Count; ai++)
+                {
+                    var ad = (Dictionary<string, object>)anims[ai];
+                    var clip = new Anim.Clip { Name = ad.ContainsKey("name") && ad["name"] is string ? (string)ad["name"] : "Animation " + (ai + 1) };
+                    var samplers = L(ad, "samplers");
+                    foreach (var co in L(ad, "channels"))
+                    {
+                        var ch = (Dictionary<string, object>)co;
+                        var tg = (Dictionary<string, object>)ch["target"];
+                        if (!tg.ContainsKey("node")) continue;
+                        string path = tg["path"] as string;
+                        int comps = path == "rotation" ? 4 : path == "translation" || path == "scale" ? 3 : 0;
+                        if (comps == 0) continue;
+                        var sd = (Dictionary<string, object>)samplers[I(ch["sampler"])];
+                        var times = Vec(I(sd["input"]), 1);
+                        var vals = Vec(I(sd["output"]), comps);
+                        string interp = sd.ContainsKey("interpolation") ? sd["interpolation"] as string : "LINEAR";
+                        if (interp == "CUBICSPLINE") // keep the value, drop the tangents
+                        {
+                            var v2 = new float[times.Length * comps];
+                            for (int k = 0; k < times.Length; k++) for (int c = 0; c < comps; c++) v2[k * comps + c] = vals[(k * 3 + 1) * comps + c];
+                            vals = v2;
+                        }
+                        for (int k = 0; k < times.Length; k++)
+                        {
+                            if (path == "translation") vals[k * 3] = -vals[k * 3];
+                            else if (path == "rotation") { vals[k * 4 + 1] = -vals[k * 4 + 1]; vals[k * 4 + 2] = -vals[k * 4 + 2]; }
+                        }
+                        clip.Channels.Add(new Anim.Channel { Node = I(tg["node"]), Path = path == "translation" ? 0 : path == "rotation" ? 1 : 2, Times = times, Values = vals, Step = interp == "STEP" });
+                        if (times.Length > 0) clip.Length = Mathf.Max(clip.Length, times[times.Length - 1]);
+                    }
+                    if (clip.Channels.Count > 0) res.Add(clip);
+                }
+                return res;
+            }
             readonly Dictionary<int, Material> mats = new Dictionary<int, Material>();
             readonly Dictionary<int, Texture2D> texs = new Dictionary<int, Texture2D>();
             readonly Dictionary<int, Mesh[]> meshes = new Dictionary<int, Mesh[]>();
@@ -124,6 +205,7 @@ namespace TownshipHermit
                 var n = (Dictionary<string, object>)L(J, "nodes")[index];
                 var go = new GameObject(n.ContainsKey("name") ? n["name"] as string : "node");
                 var t = go.transform; t.SetParent(parent, false);
+                go.AddComponent<NodeTag>().Index = index; Made[index] = t;
                 bool skinned = n.ContainsKey("skin");
                 if (!skinned)
                 {
@@ -151,10 +233,21 @@ namespace TownshipHermit
                     for (int p = 0; p < list.Count; p++)
                     {
                         if (made[p] == null) continue;
-                        var pg = new GameObject("part"); pg.transform.SetParent(t, false);
-                        pg.AddComponent<MeshFilter>().sharedMesh = made[p];
                         var pd = (Dictionary<string, object>)list[p];
-                        pg.AddComponent<MeshRenderer>().sharedMaterial = Mat(pd.ContainsKey("material") ? I(pd["material"]) : -1);
+                        var mat = Mat(pd.ContainsKey("material") ? I(pd["material"]) : -1);
+                        if (skinned && made[p].boneWeights.Length > 0)
+                        {
+                            // skinned: glTF draws it in the scene's own space, moved by its joints
+                            var sg = new GameObject("skinned part"); sg.transform.SetParent(Top, false);
+                            var smr = sg.AddComponent<SkinnedMeshRenderer>(); smr.sharedMaterial = mat; smr.updateWhenOffscreen = true;
+                            pending.Add(new Pending { R = smr, Mesh = made[p], Skin = I(n["skin"]) });
+                        }
+                        else
+                        {
+                            var pg = new GameObject("part"); pg.transform.SetParent(t, false);
+                            pg.AddComponent<MeshFilter>().sharedMesh = made[p];
+                            pg.AddComponent<MeshRenderer>().sharedMaterial = mat;
+                        }
                     }
                 }
                 var kids = L(n, "children");
@@ -193,6 +286,21 @@ namespace TownshipHermit
                     mesh.normals = N;
                 }
                 else mesh.RecalculateNormals();
+                if (at.ContainsKey("JOINTS_0") && at.ContainsKey("WEIGHTS_0"))
+                {
+                    var jt = Vec(I(at["JOINTS_0"]), 4); var wt = Vec(I(at["WEIGHTS_0"]), 4);
+                    var bw = new BoneWeight[nv];
+                    for (int i = 0; i < nv; i++)
+                    {
+                        float sum = wt[i * 4] + wt[i * 4 + 1] + wt[i * 4 + 2] + wt[i * 4 + 3]; if (sum <= 0f) sum = 1f;
+                        bw[i] = new BoneWeight
+                        {
+                            boneIndex0 = (int)jt[i * 4], weight0 = wt[i * 4] / sum, boneIndex1 = (int)jt[i * 4 + 1], weight1 = wt[i * 4 + 1] / sum,
+                            boneIndex2 = (int)jt[i * 4 + 2], weight2 = wt[i * 4 + 2] / sum, boneIndex3 = (int)jt[i * 4 + 3], weight3 = wt[i * 4 + 3] / sum
+                        };
+                    }
+                    mesh.boneWeights = bw;
+                }
                 mesh.RecalculateBounds();
                 return mesh;
             }

@@ -15,7 +15,7 @@ namespace TownshipHermit
         Material skin, eyeMat;
         readonly List<Renderer> rends = new List<Renderer>();
         public Voice Voice;
-        bool custom;
+        bool custom; Anim.Player anim;
 
         Vector3 pos, goalPos, lastPos; float yaw, goalYaw;
         public Mode M = Mode.Walk; float modeAt; public float Speed, LookYaw; public int ChoreKind = -1; public string Target = "";
@@ -143,9 +143,16 @@ namespace TownshipHermit
 
             // a custom look from UserData\TownshipHermit, if one is set
             var holder = new GameObject("Custom"); holder.transform.SetParent(body, false); holder.transform.localPosition = new Vector3(0f, -1f, 0f);
-            if (CustomModel.Make(holder.transform, lit) != null)
+            var made2 = CustomModel.Make(holder.transform, lit);
+            if (made2 != null)
             {
                 custom = true;
+                if (CustomModel.HasAnimations)
+                {
+                    // it moves itself: hang it off the root so the code-made leaning and bobbing stay out of it
+                    holder.transform.SetParent(Root.transform, false); holder.transform.localPosition = Vector3.zero;
+                    anim = new Anim.Player(made2, Glb.Clips);
+                }
                 foreach (var t in new[] { body, head, eyes, handL, handR, lantern })
                     foreach (Transform ch in t) { var mr = ch.GetComponent<MeshRenderer>(); if (mr != null && ch.name != "Custom") mr.enabled = false; }
                 lamp.enabled = Config.CustomLantern.Value;
@@ -322,6 +329,19 @@ namespace TownshipHermit
 
             float h = Mathf.Clamp01(1f - (now - hurtAt) / 0.3f);
             skin.color = Color.Lerp(Color.white, new Color(1f, 0.5f, 0.45f), h * 0.6f);
+            if (anim != null)
+            {
+                Anim.Act a; float sp = 1f;
+                if (M == Mode.Stunned) a = Anim.Act.Stunned;
+                else if (M == Mode.Catch) a = Anim.Act.Catch;
+                else if (moved > 2.6f) { a = M == Mode.Chase ? Anim.Act.Chase : Anim.Act.Run; sp = Mathf.Clamp(moved / Mathf.Max(Config.RunSpeed.Value, 0.5f), 0.5f, 2f); }
+                else if (moved > 0.25f) { a = Anim.Act.Walk; sp = Mathf.Clamp(moved / Mathf.Max(Config.WalkSpeed.Value, 0.3f), 0.5f, 2f); }
+                else if (M == Mode.Chore) a = Anim.Act.Chore;
+                else if (M == Mode.Look || M == Mode.Hunt || M == Mode.Investigate) a = Anim.Act.Search;
+                else a = Anim.Act.Idle;
+                if (a == Anim.Act.Walk || a == Anim.Act.Run || a == Anim.Act.Chase) sp *= Config.AnimSpeed.Value;
+                anim.Play(a, sp, dt);
+            }
             Voice.Loop(0f);
         }
     }
