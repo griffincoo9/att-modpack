@@ -31,6 +31,8 @@ namespace TownshipHunts
         public readonly Dictionary<string, Mesh> Parts = new Dictionary<string, Mesh>();
         public Material Mat;
         public readonly Dictionary<string, HingebladeArt.Clip> Clips = new Dictionary<string, HingebladeArt.Clip>();
+        // parts whose shape changes during a switch (a bending handle): clip -> part -> frames of vertices
+        public readonly Dictionary<string, Dictionary<string, Vector3[][]>> Shapes = new Dictionary<string, Dictionary<string, Vector3[][]>>();
 
         public static readonly WeaponArt Hinge = new WeaponArt
         {
@@ -107,6 +109,30 @@ namespace TownshipHunts
                         clip.Pos[pn] = ps; clip.Rot[pn] = rs;
                     }
                     Clips[cn] = clip;
+                }
+                if (s.Position < s.Length)
+                {
+                    int nvc = r.ReadInt32();
+                    for (int c = 0; c < nvc; c++)
+                    {
+                        string cn = new string(r.ReadChars(r.ReadInt32()));
+                        var parts = new Dictionary<string, Vector3[][]>();
+                        int np = r.ReadInt32();
+                        for (int q = 0; q < np; q++)
+                        {
+                            string pn = new string(r.ReadChars(r.ReadInt32()));
+                            int nf = r.ReadInt32(), nv = r.ReadInt32();
+                            var frames = new Vector3[nf][];
+                            for (int f = 0; f < nf; f++)
+                            {
+                                var vs = new Vector3[nv];
+                                for (int k = 0; k < nv; k++) vs[k] = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                                frames[f] = vs;
+                            }
+                            parts[pn] = frames;
+                        }
+                        Shapes[cn] = parts;
+                    }
                 }
             }
         }
@@ -229,7 +255,8 @@ namespace TownshipHunts
         float switchAt = -9f, downAt = -1f, lastHit, burstCharge;
         bool wasPulled, bursting;
         uint entityId;
-        HingeVoice voice; bool moving; Dictionary<string, Transform> lookParts; Vector3 lastSwordPos, lastTip;
+        HingeVoice voice; bool moving; Dictionary<string, Transform> lookParts;
+        readonly Dictionary<string, Mesh> ownMeshes = new Dictionary<string, Mesh>(); readonly Dictionary<string, Vector3[]> shapeBuf = new Dictionary<string, Vector3[]>(); string shapedClip; float shapedT = -1f; Vector3 lastSwordPos, lastTip;
         static readonly Dictionary<uint, Hingeblade> byEntity = new Dictionary<uint, Hingeblade>();
 
         void Init()
@@ -258,7 +285,7 @@ namespace TownshipHunts
             if (ne != null) { entityId = ne.Identifier; byEntity[entityId] = this; }
         }
 
-        void OnDestroy() { if (voice != null) voice.Stop(); if (entityId != 0 && byEntity.TryGetValue(entityId, out var h) && h == this) byEntity.Remove(entityId); }
+        void OnDestroy() { foreach (var m in ownMeshes.Values) if (m != null) Destroy(m); if (voice != null) voice.Stop(); if (entityId != 0 && byEntity.TryGetValue(entityId, out var h) && h == this) byEntity.Remove(entityId); }
 
         // another player switched theirs
         public static void SetRemoteForm(uint id, bool blade)
@@ -393,6 +420,24 @@ namespace TownshipHunts
             {
                 Transform t;
                 if (lookParts.TryGetValue(part, out t)) Apply(t, c, part, i, j, k);
+            }
+            Dictionary<string, Vector3[][]> shapes;
+            if (Art.Shapes.TryGetValue(clipName, out shapes) && (clipName != shapedClip || clipT != shapedT))
+            {
+                shapedClip = clipName; shapedT = clipT;
+                foreach (var kv in shapes)
+                {
+                    Transform t; if (!lookParts.TryGetValue(kv.Key, out t)) continue;
+                    var mf = t.GetComponent<MeshFilter>(); if (mf == null) continue;
+                    Mesh own;
+                    if (!ownMeshes.TryGetValue(kv.Key, out own)) { own = Instantiate(mf.sharedMesh); own.MarkDynamic(); mf.sharedMesh = own; ownMeshes[kv.Key] = own; }
+                    var fr = kv.Value; float ff = clipT * (fr.Length - 1); int a = Mathf.Clamp((int)ff, 0, fr.Length - 1), b2 = Mathf.Min(a + 1, fr.Length - 1); float w = ff - a;
+                    Vector3[] buf;
+                    if (!shapeBuf.TryGetValue(kv.Key, out buf) || buf.Length != fr[a].Length) { buf = new Vector3[fr[a].Length]; shapeBuf[kv.Key] = buf; }
+                    var A = fr[a]; var B = fr[b2];
+                    for (int v = 0; v < buf.Length; v++) buf[v] = Vector3.LerpUnclamped(A[v], B[v], w);
+                    own.vertices = buf; own.RecalculateBounds();
+                }
             }
         }
 

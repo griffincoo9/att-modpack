@@ -69,7 +69,7 @@ class G:
             if 'skin' in n:
                 sk=s.j['skins'][n['skin']]; ibm=s.acc(sk['inverseBindMatrices']).reshape(-1,4,4).transpose(0,2,1)
                 J=s.acc(p['attributes']['JOINTS_0']).astype(int); W=s.acc(p['attributes']['WEIGHTS_0']).copy()
-                z=W.sum(1)<1e-6; W[z,0]=1.0; W/=W.sum(1,keepdims=True)   # unweighted points follow the root bone
+                z=W.sum(1)<1e-6; W[z,0]=1.0; W/=W.sum(1,keepdims=True)   # unweighted points follow the first bone listed for them
                 mats=np.array([s.world(jn,t)@ibm[k] for k,jn in enumerate(sk['joints'])])
                 Ph=np.c_[P,np.ones(len(P))]; acc=np.zeros_like(Ph)
                 for c in range(4): acc+=W[:,c:c+1]*np.einsum('nij,nj->ni',mats[J[:,c]],Ph)
