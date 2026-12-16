@@ -60,6 +60,11 @@
       "filename": "TownshipArmory.dll",
       "sha256": "9AC501FC111D737F7E85DFE354D91117CDBF89CD46B703BF689B53B822705089",
       "url": "mods/TownshipArmory.dll"
+    },
+    {
+      "filename": "TownshipHermit.dll",
+      "sha256": "A0EC334EE70038BBDEAED76147852F132E0727653984C6F3EF0C4651B8DA8A96",
+      "url": "mods/TownshipHermit.dll"
     }
   ]
 }

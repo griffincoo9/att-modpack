@@ -1,6 +1,6 @@
 # Griffin's ATT Mod Pack
 
-Twelve MelonLoader mods for **A Township Tale** (PC VR), packed for Griffin's server.
+Thirteen MelonLoader mods for **A Township Tale** (PC VR), packed for Griffin's server.
 
 | Mod | What it does | Keys |
 | --- | --- | --- |
@@ -15,9 +15,10 @@ Twelve MelonLoader mods for **A Township Tale** (PC VR), packed for Griffin's se
 | **Hearthscreen** 0.4.0 | An in-game TV that shows a web page. Everyone on the server sees the same page. | |
 | **Emberwyrm** 0.4.8 | A hostile fire dragon that guards its lair and attacks players it can see. | |
 | **Township Hunts** 2.1.0 | A hunt board in town. Grab a notice off the board and follow the ember to a monster: three new beasts of its own (**Bramblehorn**, **Shalecrawler**, **Gloomstalker**) or the Emberwyrm. Slay it together, then strike its remains with a blade to carve game materials. Also adds the **Hingeblade**, a two-handed weapon with two forms: tap the trigger to flip it between axe and blade; axe hits store Heat in its vial, blade hits spend it for harder strikes, and holding the trigger in blade form sets off a Heat Burst. `spawn <player> Hingeblade` · a second switching weapon, the **Twinedge**: `spawn <player> Twinedge` · **bow skills** for every bow: hold a full draw to charge (the arrow tip glows, three stages), let go at stage 2 or 3 for a fan of arrows, aim a full charge high to call a rain of arrows where it lands, and nock again quickly after a full shot to start the next draw charged · board: `hunts setboard <player>` | |
+| **Township Hermit** 1.0.0 | A grumpy old Hermit guards his house and his strongbox. He does his chores, sees you if you're in front of him (crouch to stay hidden), hears you running and things you throw, opens and shuts his doors, and chases you. Lose him and he searches where he last saw you, checking the spots where he's caught people before. If he grabs you, he throws you out of his house. A hard hit or something thrown hard stuns him for a few seconds. Stand by the strongbox for a few seconds without him after you to raid it for gold. Set up: `hermit home <player>`, then `hermit point <player>` in each room and doorway, `hermit chore <player> sweep` (sweep / tinker / window / read / warm), `hermit chest <player>`, `hermit exit <player>`; `hermit marks on` shows them. Gameplay based on NeighborLab (Bonelab). | |
 | **Township Armory** 0.2.1 | Guns you craft at the workbench, in stages. | |
 
-Textures, Glow, Tuner, Lag Fix, Jump and Holiday Hats only change your own game. View Distance works in your own game, and also on the server for seeing players further away. Cave Ore Veins must be on the server and every player's game. Hearthscreen, Emberwyrm, Township Hunts and Township Armory are multiplayer mods: the server needs them too, and every player needs the same version.
+Textures, Glow, Tuner, Lag Fix, Jump and Holiday Hats only change your own game. View Distance works in your own game, and also on the server for seeing players further away. Cave Ore Veins must be on the server and every player's game. Hearthscreen, Emberwyrm, Township Hunts, Township Hermit and Township Armory are multiplayer mods: the server needs them too, and every player needs the same version.
 
 ## Get it (players)
 
@@ -42,7 +43,7 @@ Township Textures starts with no packs. Put packs in `A Township Tale\UserData\T
 
 ## Build
 
-Township Textures, Glow, Tuner, Lag Fix, Jump, View Distance, Cave Ore Veins and Holiday Hats are one C# file each in `src` (Township Hunts is a small project in `src/TownshipHunts`) (Textures and Lag Fix also use `src/Shared/GameMessage.cs`; the tablet mods also reference `TabletUILib.dll`). Build it against the game's `A Township Tale_Data\Managed` DLLs and `MelonLoader\net35\MelonLoader.dll` (net35, Unity 2020.3).
+Township Textures, Glow, Tuner, Lag Fix, Jump, View Distance, Cave Ore Veins and Holiday Hats are one C# file each in `src` (Township Hunts and Township Hermit are small projects in `src/TownshipHunts` and `src/TownshipHermit`) (Textures and Lag Fix also use `src/Shared/GameMessage.cs`; the tablet mods also reference `TabletUILib.dll`). Build it against the game's `A Township Tale_Data\Managed` DLLs and `MelonLoader\net35\MelonLoader.dll` (net35, Unity 2020.3).
 
 ## Server pack links
 
@@ -62,6 +63,7 @@ https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/HolidayHats.
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/Hearthscreen.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/Emberwyrm.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipHunts.dll
+https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipHermit.dll
 https://raw.githubusercontent.com/griffincoo9/att-modpack/main/mods/TownshipArmory.dll
 ```
 

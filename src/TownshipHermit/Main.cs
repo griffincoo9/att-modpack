@@ -1,0 +1,72 @@
+using System;
+using MelonLoader;
+
+[assembly: MelonInfo(typeof(TownshipHermit.Main), "Township Hermit", TownshipHermit.Main.Version, "Griffin")]
+[assembly: MelonGame("Alta", "A Township Tale")]
+
+namespace TownshipHermit
+{
+    // A grumpy old Hermit guards his house and his strongbox. He does his chores, sees and hears players, chases
+    // them, searches when he loses them, checks on noises, can be stunned with a good hit, and throws out anyone he
+    // catches. The server runs him; every player's game draws him.
+    public class Main : MelonMod
+    {
+        public const string Version = "1.0.0";
+        public static bool Server { get; private set; }
+        public static MelonLogger.Instance Log { get; private set; }
+
+        public override void OnInitializeMelon()
+        {
+            foreach (var a in Environment.GetCommandLineArgs())
+                if (string.Equals(a, "/start_server", StringComparison.OrdinalIgnoreCase)) Server = true;
+            Log = LoggerInstance;
+            Config.Load();
+            Log.Msg("Township Hermit " + Version + " (" + (Server ? "server" : "client") + " half)");
+        }
+
+        public override void OnLateInitializeMelon()
+        {
+            if (Server) Commands.Register();
+            else ClientHalf.Patch(HarmonyInstance);
+        }
+
+        public override void OnUpdate()
+        {
+            try { if (Server) ServerHalf.Tick(); else ClientHalf.Tick(); }
+            catch (Exception ex) { Log.Warning("Township Hermit: " + ex.GetType().Name + ": " + ex.Message); }
+        }
+    }
+
+    public static class Config
+    {
+        static MelonPreferences_Category cat;
+        public static MelonPreferences_Entry<bool> Enabled, HasHome, HasChest, HasExit;
+        public static MelonPreferences_Entry<float> HomeX, HomeY, HomeZ, ChestX, ChestY, ChestZ, ChestYaw, ExitX, ExitY, ExitZ;
+        public static MelonPreferences_Entry<string> Points, Chores;
+        public static MelonPreferences_Entry<float> WalkSpeed, RunSpeed, SightRange, HouseRadius, RaidMinutes, StunSpeed;
+        public static MelonPreferences_Entry<int> RaidCoins;
+
+        public static void Load()
+        {
+            cat = MelonPreferences.CreateCategory("TownshipHermit");
+            Enabled = cat.CreateEntry("Enabled", true, null, "Server: false keeps the Hermit away (hermit on / hermit off)");
+            HasHome = cat.CreateEntry("HasHome", false, null, "Server: true once his house is set (hermit home <player>)");
+            HomeX = cat.CreateEntry("HomeX", 0f); HomeY = cat.CreateEntry("HomeY", 0f); HomeZ = cat.CreateEntry("HomeZ", 0f);
+            HasChest = cat.CreateEntry("HasChest", false);
+            ChestX = cat.CreateEntry("ChestX", 0f); ChestY = cat.CreateEntry("ChestY", 0f); ChestZ = cat.CreateEntry("ChestZ", 0f); ChestYaw = cat.CreateEntry("ChestYaw", 0f);
+            HasExit = cat.CreateEntry("HasExit", false);
+            ExitX = cat.CreateEntry("ExitX", 0f); ExitY = cat.CreateEntry("ExitY", 0f); ExitZ = cat.CreateEntry("ExitZ", 0f);
+            Points = cat.CreateEntry("Points", "", null, "Server: rooms and spots he walks between and searches (hermit point <player>)");
+            Chores = cat.CreateEntry("Chores", "", null, "Server: places he does his chores (hermit chore <player> [kind])");
+            WalkSpeed = cat.CreateEntry("WalkSpeed", 1.5f, null, "Server: metres a second while doing chores");
+            RunSpeed = cat.CreateEntry("RunSpeed", 4.3f, null, "Server: metres a second while chasing");
+            SightRange = cat.CreateEntry("SightRange", 24f, null, "Server: how far he can see");
+            HouseRadius = cat.CreateEntry("HouseRadius", 35f, null, "Server: he never goes further than this from his house");
+            RaidMinutes = cat.CreateEntry("RaidMinutes", 15f, null, "Server: minutes before the strongbox can be raided again");
+            RaidCoins = cat.CreateEntry("RaidCoins", 6, null, "Server: gold coins in a raid");
+            StunSpeed = cat.CreateEntry("StunSpeed", 4.5f, null, "Server: how fast a hit or a thrown thing must be to stun him");
+        }
+
+        public static void Save() { try { MelonPreferences.Save(); } catch { } }
+    }
+}
